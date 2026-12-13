@@ -42,6 +42,22 @@ function refererHost(h: string | undefined): string | undefined {
 /** A path segment that looks like a bearer id: 32+ lowercase hex chars (lease, grant, allowance ids). */
 const ID_SEGMENT = /^[0-9a-f]{32,}$/;
 
+/** Decode a segment until it stops changing, so a double-encoded id is judged by the id it spells. */
+function fullyDecoded(seg: string): string {
+  let decoded = seg;
+  for (let i = 0; i < 8; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      break;
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded;
+}
+
 /** Replace bearer-looking path segments with `:id`, keeping the route shape for the operator. */
 export function redactPath(p: string): string {
   return p
@@ -49,13 +65,10 @@ export function redactPath(p: string): string {
     .map((seg) => {
       // Express decodes percent-encoding before a route reads its id, so `%61bc…` reaches the lease
       // as the raw id while `req.path` still spells it encoded; judge the decoded segment too.
-      let decoded = seg;
-      try {
-        decoded = decodeURIComponent(seg);
-      } catch {
-        // Not valid percent-encoding: the route cannot read an id out of it either.
-      }
-      return ID_SEGMENT.test(decoded) ? ':id' : seg;
+      // An id respelled in uppercase or encoded twice decodes straight back to the same bearer
+      // id, so judge the fully-decoded, lowercased segment — the log must never keep a
+      // spelling any log reader can turn back into the id.
+      return ID_SEGMENT.test(fullyDecoded(seg).toLowerCase()) ? ':id' : seg;
     })
     .join('/');
 }
