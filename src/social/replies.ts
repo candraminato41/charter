@@ -29,6 +29,9 @@ export interface LoopDeps extends PublishDeps {
 
 const bare = (h: string): string => String(h ?? '').trim().replace(/^@+/, '').toLowerCase();
 
+/** How `classify` and `compose` report a spent Gemini budget: a reason that is, or ends in, "gemini cap". */
+const isCapReason = (reason: string): boolean => /(^|: )gemini cap$/.test(reason);
+
 /**
  * The hard limits on replying (spec section 5), from the state as read now. `banned` is the rules' banned list: a
  * handle containing any of those words anywhere is refused, since a reply may address its author by handle and lint
@@ -206,6 +209,8 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     if (t) classifyFailed = true;
   });
   if (classifyFailed) return transient(notes.join('; '));
+  // A spent Gemini budget is not a verdict on the mention: wait for the next UTC day without logging a skip.
+  if (notes.some(isCapReason)) return 'retry';
   if (notes.length) log(deps, { at: now, kind: 'error', text: `mention ${m.id}: ${notes.join('; ')}` });
   if (label === 'tenant' && !optedInHandles(files.optins).has(bare(m.authorHandle))) label = 'other';
   if (label === 'other') return skip('silent', 'other');
@@ -226,6 +231,8 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     { facts, task: 'reply', brief: BRIEF[label], mention: input, friendly: label === 'friendly' },
   );
   if ('dropped' in composed) {
+    // A spent Gemini budget is not a verdict on the drafts: the mention waits for the next UTC day.
+    if (composed.dropped.some(isCapReason)) return 'retry';
     const reasons = composed.dropped.join('; ');
     if (composed.transient) return transient(reasons);
     await tell(deps.tg, `reply dropped: ${reasons} (mention ${m.id})`);
