@@ -47,6 +47,24 @@ test('the output tail is cut to its limit', () => {
   assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
 });
 
+test('the disk reading does not count the harness\'s own captured output', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fit-home-'));
+  // 24 MiB of output and nothing written to disk: the report's disk delta
+  // must stay small, and the tail must still be the end of the output.
+  writeFileSync(join(home, 'fit-script'), 'head -c 25165824 /dev/zero | tr "\\0" x\necho FIT-END\n');
+  const raw = execFileSync('sh', ['-s'], {
+    input: harnessScript(0),
+    env: { ...process.env, HOME: home, TMPDIR: home },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const r = parseReport(raw);
+  assert.equal(r.verdict, 'fits');
+  assert.ok(r.diskMiB!.after - r.diskMiB!.before < 8, `disk delta ${r.diskMiB!.after - r.diskMiB!.before} MiB counts captured output`);
+  assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
+  assert.ok(r.outputTail!.endsWith('FIT-END\n'));
+});
+
 test('the harness is valid sh', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fit-harness-'));
   const file = join(dir, 'h.sh');
