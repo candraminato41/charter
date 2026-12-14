@@ -34,12 +34,14 @@ timeout -k 5 ${SCRIPT_SECONDS} sh "$HOME/fit-script" > "$D/out" 2>&1 < /dev/null
 code=$?
 t1=$(date +%s)
 kill "$S" 2>/dev/null
+sleep ${settleSeconds}
 # The captured output is the harness's own file, not the script's disk use:
 # keep only its tail and empty it before the after readings, or a chatty
-# install script is reported as using its whole log's worth of disk.
+# install script is reported as using its whole log's worth of disk. This
+# runs after the settle so output a leftover process writes during it is
+# neither counted as disk nor missing from the tail.
 tail -c ${OUTPUT_TAIL_BYTES} "$D/out" > "$D/tail"
 : > "$D/out"
-sleep ${settleSeconds}
 after=$(mem_used)
 d1=$(disk_used)
 peak=$(cat "$D/peak")
