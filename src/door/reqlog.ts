@@ -45,7 +45,11 @@ const ID_SEGMENT = /^[0-9a-f]{32,}$/;
 /** Decode a segment until it stops changing, so a double-encoded id is judged by the id it spells. */
 function fullyDecoded(seg: string): string {
   let decoded = seg;
-  for (let i = 0; i < 8; i++) {
+  // No round cap: every round that changes the string strictly shortens it (each %XX triple
+  // becomes one character), so the loop ends within the segment's length — and an id encoded
+  // nine or more times is still judged by the id it ultimately spells, never left raw for a
+  // log reader to decode back.
+  for (;;) {
     let next: string;
     try {
       next = decodeURIComponent(decoded);

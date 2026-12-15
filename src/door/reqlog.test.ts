@@ -104,6 +104,11 @@ test('redactPath only redacts 32+ hex segments, leaving short ids and words alon
   assert.equal(redactPath('/v1/leases/%411b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
   assert.equal(redactPath('/v1/leases/%2561bcdef0123456789abcdef0123456789/ticks'), '/v1/leases/:id/ticks');
   assert.equal(redactPath('/v1/leases/%25411b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
+  // A respelling at any encoding depth is judged by the id it ultimately spells: the first
+  // byte of this id is percent-encoded nine times, and twenty times in the deeper case.
+  assert.equal(redactPath('/v1/leases/%2525252525252525611b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
+  const deep = '/v1/leases/%25' + '25'.repeat(19) + '611b2c3d4e5f60718293a4b5c6d7e8f90/ticks';
+  assert.equal(redactPath(deep), '/v1/leases/:id/ticks');
   // ...but a respelling of something that is not an id stays untouched.
   assert.equal(redactPath('/v1/leases/%2541BC'), '/v1/leases/%2541BC');
   assert.equal(redactPath('/v1/leases/HELLO'), '/v1/leases/HELLO');
