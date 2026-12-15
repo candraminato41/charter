@@ -208,9 +208,7 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     notes.push(r);
     if (t) classifyFailed = true;
   });
-  if (classifyFailed) return transient(notes.join('; '));
-  // A spent Gemini budget is not a verdict on the mention: wait for the next UTC day without logging a skip.
-  if (notes.some(isCapReason)) return 'retry';
+  if (classifyFailed || notes.some(isCapReason)) return transient(notes.join('; '));
   if (notes.length) log(deps, { at: now, kind: 'error', text: `mention ${m.id}: ${notes.join('; ')}` });
   if (label === 'tenant' && !optedInHandles(files.optins).has(bare(m.authorHandle))) label = 'other';
   if (label === 'other') return skip('silent', 'other');
@@ -231,10 +229,8 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     { facts, task: 'reply', brief: BRIEF[label], mention: input, friendly: label === 'friendly' },
   );
   if ('dropped' in composed) {
-    // A spent Gemini budget is not a verdict on the drafts: the mention waits for the next UTC day.
-    if (composed.dropped.some(isCapReason)) return 'retry';
     const reasons = composed.dropped.join('; ');
-    if (composed.transient) return transient(reasons);
+    if (composed.transient || composed.dropped.some(isCapReason)) return transient(reasons);
     await tell(deps.tg, `reply dropped: ${reasons} (mention ${m.id})`);
     return skip('silent', `reply dropped: ${reasons}`);
   }

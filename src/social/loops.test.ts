@@ -574,6 +574,41 @@ test('the Gemini cap reached during a mention keeps the cursor before it', async
   await mentionTick(t.deps);
   assert.equal(t.x.posts.length, 0);
   assert.equal(t.state.get().mentionSinceId, '100');
+  assert.equal(t.state.get().attempts['reply:200'], 1);
+  assert.ok(!t.tg.sent.some((m) => m.startsWith('reply dropped')));
+  assert.equal(t.state.get().log.filter((r) => r.kind === 'skip').length, 0);
+});
+
+test('a mention that hits the Gemini cap MAX_ATTEMPTS times gives up and advances the cursor so later mentions proceed', async () => {
+  let store: StateStore | undefined;
+  const model = cappedModel(() => store!, cfg.geminiCallsCapDay);
+  const t = setup({ model });
+  store = t.state;
+  initMentions(t);
+  for (let day = 0; day < 3; day++) {
+    t.clock.now = NOW + day * 86_400_000;
+    t.beat();
+    t.state.update((s) => void (s.geminiCallsToday = cfg.geminiCallsCapDay - 1));
+    t.x.setMentions({
+      mentions: [
+        mention('200', { createdAt: t.clock.now - 60_000 }),
+        mention('300', { createdAt: t.clock.now - 30_000 }),
+      ],
+      newestId: '300',
+    });
+    await mentionTick(t.deps);
+  }
+  assert.equal(t.state.get().attempts['reply:200'], 3);
+  assert.equal(t.state.get().mentionSinceId, '200', 'cursor moves past 200 after MAX_ATTEMPTS even while gemini cap is active');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('reply dropped: gave up after 3 attempts')).length, 1);
+
+  // On the next UTC day with budget available, 300 proceeds without being blocked by 200.
+  t.clock.now = NOW + 3 * 86_400_000;
+  t.beat();
+  t.x.setMentions({ mentions: [mention('300', { createdAt: t.clock.now - 30_000 })], newestId: '300' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts, [{ text: REPLY, replyTo: '300' }]);
+  assert.equal(t.state.get().mentionSinceId, '300');
 });
 
 test('outsideHoursPaid counts whole hours from each lease interval', () => {

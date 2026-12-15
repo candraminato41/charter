@@ -384,7 +384,7 @@ test('a renter whose wallet is a probe or first-party payer gets no receipt', as
   assert.ok(!writerPrompts(model)[0]?.includes('basescan.org'));
 });
 
-test('a Gemini cap during classify, write or check returns retry with no drop alert, skip log or attempt spent', async () => {
+test('a Gemini cap during classify, write or check retries up to MAX_ATTEMPTS with no premature drop alert or skip log, then gives up', async () => {
   const cap = () => {
     throw new GeminiCapError();
   };
@@ -395,29 +395,41 @@ test('a Gemini cap during classify, write or check returns retry with no drop al
   ];
   for (const [stage, model] of cases) {
     const { deps, x, tg, state } = loop({ model });
-    assert.equal(await handleMention(deps, mention()), 'retry', stage);
+    assert.equal(await handleMention(deps, mention()), 'retry', `${stage} try 1`);
+    assert.equal(state.get().attempts['reply:m1'], 1, `${stage} attempt 1`);
+    assert.deepEqual(tg.sent, [], `${stage} try 1 no alert`);
+    assert.equal(state.get().log.filter((r) => r.kind === 'skip').length, 0, `${stage} try 1 no skip`);
+
+    assert.equal(await handleMention(deps, mention()), 'retry', `${stage} try 2`);
+    assert.equal(state.get().attempts['reply:m1'], 2, `${stage} attempt 2`);
+    assert.deepEqual(tg.sent, [], `${stage} try 2 no alert`);
+    assert.equal(state.get().log.filter((r) => r.kind === 'skip').length, 0, `${stage} try 2 no skip`);
+
+    assert.equal(await handleMention(deps, mention()), 'silent', `${stage} try 3 gives up`);
+    assert.equal(state.get().attempts['reply:m1'], 3, `${stage} attempt 3`);
+    assert.equal(tg.sent.filter((m) => m.startsWith('reply dropped: gave up after 3 attempts')).length, 1, `${stage} gave up alert`);
+    assert.equal(state.get().log.filter((r) => r.kind === 'skip').length, 1, `${stage} gave up skip`);
     assert.equal(x.posts.length, 0, stage);
-    assert.deepEqual(tg.sent, [], stage);
-    assert.deepEqual(state.get().log, [], stage);
-    assert.deepEqual(state.get().attempts, {}, stage);
   }
 });
 
-test('a Gemini cap after an earlier candidate failed transiently still returns retry without burning an attempt', async () => {
-  let checks = 0;
+test('a Gemini cap after an earlier candidate failed transiently still counts against MAX_ATTEMPTS', async () => {
   const model = fakeModel({
     label: { label: 'question' },
     write: { candidates: [ANSWER, 'A home costs 0.007 USDC an hour.'] },
-    check: () => {
-      checks += 1;
-      if (checks === 1) throw new Error('gemini 503');
+    check: (p) => {
+      if (p.includes(ANSWER)) throw new Error('gemini 503');
       throw new GeminiCapError();
     },
   });
   const { deps, x, tg, state } = loop({ model });
   assert.equal(await handleMention(deps, mention()), 'retry');
-  assert.equal(x.posts.length, 0);
+  assert.equal(state.get().attempts['reply:m1'], 1);
   assert.deepEqual(tg.sent, []);
-  assert.deepEqual(state.get().log, []);
-  assert.deepEqual(state.get().attempts, {});
+  assert.equal(await handleMention(deps, mention()), 'retry');
+  assert.equal(state.get().attempts['reply:m1'], 2);
+  assert.equal(await handleMention(deps, mention()), 'silent');
+  assert.equal(state.get().attempts['reply:m1'], 3);
+  assert.equal(tg.sent.filter((m) => m.startsWith('reply dropped: gave up after 3 attempts')).length, 1);
+  assert.equal(x.posts.length, 0);
 });
