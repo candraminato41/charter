@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, validateClaim } from './bounties.js';
@@ -47,4 +47,22 @@ test('the store survives a reload, pays once per bounty, and the command marks p
   assert.equal(bountiesCommand(['show', a.claimId], env, () => 9, (m) => out.push(m)), 0);
   assert.equal(out.at(-1)!.includes('tokenHash'), false);
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 4);
+});
+
+test('a record the other process appends during add() is seen by the next read, not counted as already read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  // The now() hook stands in for the bounties command appending between this store's load() and its
+  // own append: the paid record lands in the file before this store writes, but not in its memory.
+  let raced = false;
+  const s = new BountyStore(file, () => {
+    if (!raced) {
+      raced = true;
+      appendFileSync(file, JSON.stringify({ claimId: 'f'.repeat(32), bountyId: 'rent-cold', state: 'paid', payoutWallet: PAYOUT, leaseId: LEASE, tokenHash: 'x', createdAt: 1, updatedAt: 2 }) + '\n');
+    }
+    return 3;
+  });
+  s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  assert.equal(s.get('f'.repeat(32))!.state, 'paid');
+  assert.equal(s.paidFor('rent-cold')!.claimId, 'f'.repeat(32));
 });
