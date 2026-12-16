@@ -130,16 +130,42 @@ export function cheapestHomeOffer(view: OffersView): Offer | null {
  * time with the exact price; this check is the plugin's own gate and the
  * one that produces the refusal the agent reports.
  */
+/**
+ * A USDC amount as integer micro-USDC, or null when it is not a plain
+ * non-negative decimal with at most six places (the same shape
+ * charter-mcp's own parser accepts). Comparing floats instead would
+ * refuse exact fits: 0.024 + 0.012 is 0.036000000000000004, over a
+ * 0.036 daily cap.
+ */
+function usdcToMicro(value: number): bigint | null {
+  const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(String(value));
+  if (!m) return null;
+  return BigInt(m[1] as string) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+}
+
 export function checkCaps(priceUsdc: number, spentTodayUsdc: number, caps: SpendCaps): void {
-  if (!Number.isFinite(priceUsdc) || priceUsdc <= 0) {
+  const priceMicro = usdcToMicro(priceUsdc);
+  if (priceMicro === null || priceMicro <= 0n) {
     throw new CharterRefusal("the offer price could not be read; nothing was paid");
   }
-  if (priceUsdc > caps.perActionUsdc) {
+  const perActionMicro = usdcToMicro(caps.perActionUsdc);
+  if (perActionMicro === null) {
+    throw new CharterRefusal("the per-action cap could not be read; nothing was paid");
+  }
+  if (priceMicro > perActionMicro) {
     throw new CharterRefusal(
       `one interval costs ${priceUsdc} USDC, over the per-action cap of ${caps.perActionUsdc} USDC; nothing was paid`,
     );
   }
-  if (spentTodayUsdc + priceUsdc > caps.perDayUsdc) {
+  const spentMicro = usdcToMicro(spentTodayUsdc);
+  if (spentMicro === null) {
+    throw new CharterRefusal("today's spend could not be read; nothing was paid");
+  }
+  const perDayMicro = usdcToMicro(caps.perDayUsdc);
+  if (perDayMicro === null) {
+    throw new CharterRefusal("the daily cap could not be read; nothing was paid");
+  }
+  if (spentMicro + priceMicro > perDayMicro) {
     throw new CharterRefusal(
       `${spentTodayUsdc} USDC spent today plus ${priceUsdc} USDC is over the daily cap of ${caps.perDayUsdc} USDC; nothing was paid`,
     );

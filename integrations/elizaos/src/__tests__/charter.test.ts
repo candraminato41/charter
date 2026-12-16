@@ -127,6 +127,76 @@ test("rent refuses before payment when the daily cap would break", async () => {
   assert.deepEqual(calls.map((c) => c.args[0]), ["offers"]);
 });
 
+test("a daily cap of exactly three hours allows the third hour", async () => {
+  const offers = {
+    offers: [
+      {
+        offerId: "host:main",
+        usdcPerInterval: "0.012",
+        intervalSeconds: 3600,
+        home: { slots: 6, free: 3 },
+      },
+    ],
+    spentTodayUsdc: "0.024",
+  };
+  const caps = {
+    ...CAPS,
+    CHARTER_MAX_SPEND_PER_ACTION_USDC: "0.012",
+    CHARTER_MAX_SPEND_PER_DAY_USDC: "0.036",
+  };
+
+  const rent = fakeRunner({ offers });
+  const rentResult = await action("CHARTER_RENT_HOME", rent.runner).handler(
+    fakeRuntime(caps),
+    message,
+  );
+  assert.equal(rentResult.success, true);
+  assert.deepEqual(
+    rent.calls.map((c) => c.args[0]),
+    ["offers", "rent-home"],
+  );
+
+  const extend = fakeRunner({ offers });
+  const extendResult = await action("CHARTER_EXTEND_HOME", extend.runner).handler(
+    fakeRuntime(caps),
+    message,
+    undefined,
+    { parameters: { leaseId: LEASE_ID } },
+  );
+  assert.equal(extendResult.success, true);
+  assert.deepEqual(
+    extend.calls.map((c) => c.args[0]),
+    ["offers", "extend"],
+  );
+});
+
+test("one micro-USDC under the exact daily total still refuses", async () => {
+  const { runner, calls } = fakeRunner({
+    offers: {
+      offers: [
+        {
+          offerId: "host:main",
+          usdcPerInterval: "0.012",
+          intervalSeconds: 3600,
+          home: { slots: 6, free: 3 },
+        },
+      ],
+      spentTodayUsdc: "0.024",
+    },
+  });
+  const result = await action("CHARTER_RENT_HOME", runner).handler(
+    fakeRuntime({
+      ...CAPS,
+      CHARTER_MAX_SPEND_PER_ACTION_USDC: "0.012",
+      CHARTER_MAX_SPEND_PER_DAY_USDC: "0.035999",
+    }),
+    message,
+  );
+  assert.equal(result.success, false);
+  assert.match(result.text ?? "", /daily cap/);
+  assert.deepEqual(calls.map((c) => c.args[0]), ["offers"]);
+});
+
 test("rent pays one interval within the caps and hands them to charter-mcp", async () => {
   const { runner, calls } = fakeRunner();
   const result = await action("CHARTER_RENT_HOME", runner).handler(
