@@ -87,7 +87,13 @@ function doorOf(req: express.Request): Door {
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never split a surrogate pair at the cap: an emoji straddling it is dropped whole, like the
+  // judge's cut (src/fund/judge.ts), instead of leaving a lone surrogate in the tool answer.
+  let kept = t.slice(0, MAX_TEXT);
+  const code = kept.charCodeAt(kept.length - 1);
+  if (code >= 0xd800 && code <= 0xdbff) kept = kept.slice(0, -1);
+  return `${kept}\n[cut: ${t.length - kept.length} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */

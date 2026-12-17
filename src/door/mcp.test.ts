@@ -159,6 +159,26 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease cuts long output without splitting a surrogate pair at the cap', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const stdout = 'y'.repeat(19_999) + '\u{1F600}' + 'z'.repeat(10);
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.ok(body.output.stdout.isWellFormed(), 'the cut must not leave a lone surrogate');
+    assert.match(body.output.stdout, /\[cut: 12 more characters;/);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {

@@ -297,7 +297,13 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never split a surrogate pair at the cap: an emoji straddling it is dropped whole, like the
+  // judge's cut (src/fund/judge.ts), instead of leaving a lone surrogate in the tool answer.
+  let kept = t.slice(0, MAX_TEXT);
+  const code = kept.charCodeAt(kept.length - 1);
+  if (code >= 0xd800 && code <= 0xdbff) kept = kept.slice(0, -1);
+  return `${kept}\n[cut: ${t.length - kept.length} more characters]`;
 };
 
 export interface LeaseView {

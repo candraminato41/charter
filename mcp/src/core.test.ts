@@ -494,6 +494,15 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('long output text is cut without splitting a surrogate pair at the cap', async () => {
+  const long = 'y'.repeat(MAX_TEXT - 1) + '\u{1F600}' + 'z'.repeat(10);
+  const body = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: long }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: body.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.ok(out.pages[0].text.isWellFormed(), 'the cut must not leave a lone surrogate');
+  assert.match(out.pages[0].text, /\[cut: 12 more characters\]$/);
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
