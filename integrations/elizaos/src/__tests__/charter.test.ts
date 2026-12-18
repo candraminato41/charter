@@ -127,7 +127,7 @@ test("rent refuses before payment when the daily cap would break", async () => {
   assert.deepEqual(calls.map((c) => c.args[0]), ["offers"]);
 });
 
-test("a daily cap of exactly three hours allows the third hour", async () => {
+test("rent allows the third hour under a daily cap of exactly three hours", async () => {
   const offers = {
     offers: [
       {
@@ -156,7 +156,24 @@ test("a daily cap of exactly three hours allows the third hour", async () => {
     ["offers", "rent-home"],
   );
 
-  const extend = fakeRunner({ offers });
+});
+
+test("extend delegates exact caps to charter-mcp even with no slots free", async () => {
+  const caps = {
+    ...CAPS,
+    CHARTER_MAX_SPEND_PER_DAY_USDC: "0.036",
+  };
+  const extend = fakeRunner({
+    offers: {
+      offers: [{
+        offerId: "host:main",
+        usdcPerInterval: "0.012",
+        intervalSeconds: 3600,
+        home: { slots: 6, free: 0 },
+      }],
+      spentTodayUsdc: "0.024",
+    },
+  });
   const extendResult = await action("CHARTER_EXTEND_HOME", extend.runner).handler(
     fakeRuntime(caps),
     message,
@@ -166,8 +183,10 @@ test("a daily cap of exactly three hours allows the third hour", async () => {
   assert.equal(extendResult.success, true);
   assert.deepEqual(
     extend.calls.map((c) => c.args[0]),
-    ["offers", "extend"],
+    ["extend"],
   );
+  assert.equal(extend.calls[0]?.env.CHARTER_MAX_USDC_PER_HOUR, "0.02");
+  assert.equal(extend.calls[0]?.env.CHARTER_MAX_USDC_PER_DAY, "0.036");
 });
 
 test("one micro-USDC under the exact daily total still refuses", async () => {
@@ -235,7 +254,7 @@ test("extend pays exactly one hour for the lease", async () => {
   assert.match(result.text ?? "", /0xdef/);
   assert.deepEqual(
     calls.map((c) => c.args),
-    [["offers"], ["extend", LEASE_ID, "1"]],
+    [["extend", LEASE_ID, "1"]],
   );
 });
 

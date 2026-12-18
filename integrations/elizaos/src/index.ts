@@ -186,15 +186,8 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
       }
       try {
         const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
-        // The extend price is the lease's open-time price. The offers read
-        // gives today's spend and the current price for the plugin's gate;
-        // charter-mcp enforces the same caps again at signing time with
-        // the exact price, so a dearer open-time price is still refused
-        // before payment.
-        const view = (await runner.run(["offers"], env)) as unknown as OffersView;
-        const cheapest = cheapestHomeOffer(view);
-        const price = cheapest ? Number(cheapest.usdcPerInterval) : caps.perActionUsdc;
-        checkCaps(price, Number(view.spentTodayUsdc), caps);
+        // charter-mcp checks both caps against the lease's open-time price
+        // and its spend book before signing. Current offers only price new rentals.
         const extended = await runner.run(["extend", leaseId, "1"], env);
         if (extended.hoursPaid !== 1) {
           return refuse(

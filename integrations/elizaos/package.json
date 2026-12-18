@@ -57,7 +57,7 @@
   "name": "@charter/plugin-elizaos",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --import tsx 'src/__tests__/*.test.ts'",
+    "test": "node --test --import tsx src/__tests__/charter.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "type": "module",

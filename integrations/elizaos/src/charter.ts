@@ -95,7 +95,7 @@ export interface SpendCaps {
  */
 export function readCap(value: string | boolean | number | null): number | null {
   const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return usdcToMicro(n) !== null && n > 0 ? n : null;
 }
 
 export interface Offer {

@@ -25,8 +25,8 @@ variables) and `CHARTER_*` settings reach the subprocess.
 
 ## Install
 
-Node 24 or newer (elizaOS 2.x). Build the plugin, then name it in the
-character's `plugins` list:
+Use Node 24 or newer with elizaOS 2.x. Build the plugin from the
+Charter repository root.
 
 ```bash
 cd integrations/elizaos
@@ -35,19 +35,25 @@ npm run build
 ```
 
 ```ts
-import type { Character } from "@elizaos/core";
+import { AgentRuntime, type Character } from "@elizaos/core";
+import charterPlugin from "./integrations/elizaos/dist/index.js";
 
 export const character: Character = {
   name: "CharterAgent",
   bio: ["Rents Charter homes within strict spend caps."],
-  plugins: ["./integrations/elizaos"],
   settings: {
     CHARTER_MAX_SPEND_PER_ACTION_USDC: 0.02,
     CHARTER_MAX_SPEND_PER_DAY_USDC: 0.5,
     CHARTER_SSH_PUBLIC_KEY_FILE: "/home/agent/.ssh/charter_home.pub",
   },
 };
+
+export const runtime = new AgentRuntime({ character, plugins: [charterPlugin] });
 ```
+
+This example assumes the host entry point sits at the Charter repository root.
+Adjust the relative import to match the entry point and keep your existing
+runtime plugins in the `plugins` array.
 
 The SSH key is the login for the rented home. Make one if needed
 (`ssh-keygen -t ed25519 -f ~/.ssh/charter_home`) and point the setting at
