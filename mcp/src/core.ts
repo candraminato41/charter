@@ -738,6 +738,21 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  // The message below is forwarded to the person as it is, for a signature, and the id is the only
+  // handle for reading or stopping the allowance later, so neither is repeated unchecked: the id
+  // must be the shape allowanceStatus/allowanceStop accept, and the link an https address on a
+  // public name or address with no credential in it, as sshHow and httpAccess check their answers.
+  let link: URL | undefined;
+  try {
+    link = new URL(b.approveUrl);
+  } catch {
+    link = undefined;
+  }
+  const host = link?.hostname ?? '';
+  const publicHost = IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && isPublicHostname(host) && !host.toLowerCase().endsWith('.anyone');
+  if (!ALLOWANCE_ID.test(b.allowanceId) || b.ownerToken.trim().length < 1 || !link || link.protocol !== 'https:' || link.username !== '' || link.password !== '' || !publicHost) {
+    throw new Error('the door answered an allowance link that does not check out (its id, token or approve link is not the shape this server can use); it was not returned, so nothing was sent to your person. Nothing was paid.');
+  }
   return {
     allowanceId: b.allowanceId,
     ownerToken: b.ownerToken,

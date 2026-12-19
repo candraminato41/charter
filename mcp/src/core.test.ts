@@ -681,6 +681,23 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
 });
 
+test('allowanceLink refuses an answer whose id or approve link does not check out', async () => {
+  // The message is forwarded to the person as it is, for a signature, and the id is the only handle
+  // for reading or stopping the allowance later: neither is repeated from the door unchecked, as
+  // sshHow, httpAccess and the receipt check already refuse unchecked door answers.
+  for (const body of [
+    { ...LINK, allowanceId: 'not-an-id' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow?id=' + AID },
+    { ...LINK, approveUrl: 'https://user:pass@charterhome.dev/allow?id=' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow?id=' + AID },
+    { ...LINK, approveUrl: 'javascript:alert(1)' },
+  ]) {
+    const d = fake({});
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /does not check out/);
+  }
+});
+
 test('allowanceStatus reads the owner view with the token header', async () => {
   const d = fake({ [`/v1/allowances/${AID}`]: { status: 200, body: { allowanceId: AID, state: 'active' } } });
   const r = await allowanceStatus(d, AID, 'owner-tok');
