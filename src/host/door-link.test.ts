@@ -168,3 +168,26 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('hostRegistrar waits out the door rate limit on a 429 instead of retrying every minute', async () => {
+  const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  const logs: string[] = [];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => new Response('{"error":"rate_limited"}', { status: 429 })) as typeof fetch,
+    schedule: (fn, ms) => {
+      const t = { fn, ms, cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
+  });
+  assert.equal(await r.register(), false);
+  assert.equal(timers.length, 1);
+  // The door allows one registration per host URL per hour (REGISTERS_PER_URL_HOUR);
+  // a one-minute retry can only collect another 429 and burn the per-IP budget.
+  assert.ok(timers[0]!.ms >= 3_600_000, `429 retry waits at least an hour, got ${timers[0]!.ms} ms`);
+  assert.ok(logs.some((m) => m.includes('429')));
+  r.stop();
+});

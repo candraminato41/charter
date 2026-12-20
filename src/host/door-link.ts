@@ -4,6 +4,8 @@
 export const DOOR_READ_EVERY_MS = 10 * 60_000;
 /** A registration the door did not accept is tried again after this long. */
 export const REGISTER_RETRY_MS = 60_000;
+/** A 429 waits this long: the door allows one registration per host URL per hour, so a sooner retry only collects another 429. */
+export const REGISTER_RATE_LIMITED_RETRY_MS = 3_600_000;
 /** Time limit on one GET /v1/door or POST /v1/hosts call, so an unresponsive door cannot hang boot or retries. */
 export const DOOR_LINK_TIMEOUT_MS = 20_000;
 
@@ -94,8 +96,9 @@ export function hostRegistrar(o: {
       o.log(`register with ${o.doorUrl} failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
     }
     if (status === 202) return true;
-    if (status !== 0) o.log(`register with ${o.doorUrl} answered ${status}; trying again in ${REGISTER_RETRY_MS / 1000} s`);
-    if (!stopped) cancel = schedule(() => void register(), REGISTER_RETRY_MS);
+    const retryMs = status === 429 ? REGISTER_RATE_LIMITED_RETRY_MS : REGISTER_RETRY_MS;
+    if (status !== 0) o.log(`register with ${o.doorUrl} answered ${status}; trying again in ${retryMs / 1000} s`);
+    if (!stopped) cancel = schedule(() => void register(), retryMs);
     return false;
   };
   return {
