@@ -19,7 +19,9 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * Whether `b64` is a real SSH public key blob of `type`: canonical base64 that decodes to
  * length-prefixed wire-format fields which exactly consume the blob, the first naming the
  * declared type, and the fields that key type requires: an ed25519 key is exactly one 32-byte
- * field, an RSA key is exactly the two mpints (e, n), and an ECDSA key is exactly its curve
+ * field, an RSA key is exactly the two mpints (e, n) sshd takes (both positive, the modulus at
+ * least 1024 bits: a negative mpint or a shorter modulus is refused in authorized_keys), and an
+ * ECDSA key is exactly its curve
  * name and one uncompressed point of that curve's length (65 bytes for nistp256, 97 for
  * nistp384, 133 for nistp521). Without this, `ssh-ed25519 AAAA` or a payload whose embedded
  * type differs from the declared one would pass, get hashed into a homeId, and provision a
@@ -41,7 +43,18 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0].toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3) return false;
+    // An mpint's bit length, or 0 for a value sshd refuses: empty, zero, or negative (top bit set
+    // with no leading zero byte). Leading zero bytes do not count towards the length.
+    const bits = (f: Buffer): number => {
+      if (f.length === 0 || f[0]! >= 0x80) return 0;
+      let i = 0;
+      while (i < f.length && f[i] === 0) i++;
+      return i === f.length ? 0 : (f.length - i - 1) * 8 + (32 - Math.clz32(f[i]!));
+    };
+    return bits(fields[1]!) > 0 && bits(fields[2]!) >= 1024;
+  }
   // ecdsa-sha2-nistp{256,384,521}: the curve name, then one uncompressed point.
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },

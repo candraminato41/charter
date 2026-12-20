@@ -32,6 +32,11 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
   assert.equal(
+    parseSshKeys('ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQED'),
+    'Line 1 is not an SSH public key.',
+    'an RSA modulus under 1024 bits, which sshd refuses',
+  );
+  assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',
     'non-canonical base64',

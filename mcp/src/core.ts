@@ -659,7 +659,19 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3) return false;
+    // An mpint's bit length, or 0 for a value sshd refuses: empty, zero, or negative (top bit set
+    // with no leading zero byte). Leading zero bytes do not count towards the length; the modulus
+    // must reach 1024 bits.
+    const bits = (f: Buffer | undefined): number => {
+      if (f === undefined || f.length === 0 || f[0]! >= 0x80) return 0;
+      let i = 0;
+      while (i < f.length && f[i] === 0) i++;
+      return i === f.length ? 0 : (f.length - i - 1) * 8 + (32 - Math.clz32(f[i]!));
+    };
+    return bits(fields[1]) > 0 && bits(fields[2]) >= 1024;
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

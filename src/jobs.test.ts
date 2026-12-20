@@ -136,6 +136,12 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    // sshd refuses these in authorized_keys (ssh-keygen -l: not a public key file), so the renter
+    // would pay for a home they cannot log into, as with the junk blob above.
+    ['an RSA modulus under 1024 bits', [rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0, 0xff]), Buffer.alloc(62, 1), Buffer.from([3])]))]],
+    ['an RSA key with a negative exponent', [rsa(Buffer.from([0x80, 1]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 1), Buffer.from([3])]))]],
+    ['an RSA key with a negative modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with a zero exponent', [rsa(Buffer.from([0]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 1), Buffer.from([3])]))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
