@@ -132,18 +132,33 @@ function ends(s: string, max: number): string {
 }
 
 /** A Rattle job's result for an agent to read: the verdict first, and the program named but not repeated. Undefined for any other result. */
+/** Host-sent axioms, whole while they fit in maxText together; the rest are counted, not shown. */
+function capAxioms(axioms: string[] | undefined, maxText: number): string[] | null {
+  if (axioms === undefined) return null;
+  const shown: string[] = [];
+  let used = 0;
+  for (const a of axioms) {
+    if (used + a.length > maxText) break;
+    shown.push(a);
+    used += a.length;
+  }
+  if (shown.length < axioms.length) shown.push(`[cut: ${axioms.length - shown.length} more axioms; the whole output is in the raw output parts]`);
+  return shown;
+}
+
 export function rattleView(v: unknown, maxText: number): Record<string, unknown> | undefined {
   const r = parseRattle(v);
   if (!r) return undefined;
   const { log, programBytes, run, axioms, ...rest } = r;
+  const cappedRun = run === undefined || 'error' in run ? run : { ...run, signal: run.signal === null ? null : ends(run.signal, maxText) };
   return {
     reported: verdictOf(r),
     kind: 'rattle',
     ...rest,
-    axioms: axioms ?? null,
+    axioms: capAxioms(axioms, maxText),
     log: ends(log, maxText),
     program: programBytes === undefined ? 'none' : `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)`,
-    ended: runLine(r),
-    run: run === undefined ? null : 'error' in run ? { error: ends(run.error, maxText) } : { ...run, stdout: ends(run.stdout, maxText), stderr: ends(run.stderr, maxText) },
+    ended: runLine({ ...r, run: cappedRun }),
+    run: cappedRun === undefined ? null : 'error' in cappedRun ? { error: ends(cappedRun.error, maxText) } : { ...cappedRun, stdout: ends(cappedRun.stdout, maxText), stderr: ends(cappedRun.stderr, maxText) },
   };
 }

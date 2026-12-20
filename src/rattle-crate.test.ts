@@ -150,3 +150,13 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('rattleView caps host-sent axioms and signal at maxText, like the log and streams', () => {
+  const axioms = Array.from({ length: 50 }, (_, i) => `axiom_${i}_${'x'.repeat(100)}`);
+  const v = rattleView({ ...RESULT, axioms, run: { ...RESULT.run, exitCode: null, signal: `SIG${'X'.repeat(5000)}` } }, 200)!;
+  const shown = v.axioms as string[];
+  assert.ok(shown.join('').length <= 200 + 40, `axioms shown ${shown.join('').length} chars`);
+  assert.match(shown.at(-1)!, /cut/);
+  assert.ok(String(v.ended).length <= 260, String(v.ended).length);
+  assert.ok(((v.run as { signal: string }).signal).length <= 240);
+});
