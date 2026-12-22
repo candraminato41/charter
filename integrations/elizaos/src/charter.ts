@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
 
 /**
  * The plugin talks to Charter through the `charter-mcp` command line, not
@@ -32,6 +34,13 @@ const FORWARDED_ENV = [
   "https_proxy",
   "all_proxy",
   "no_proxy",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "APPDATA",
+  "USERPROFILE",
+  "TEMP",
+  "TMP",
 ];
 
 /** Only runtime basics plus CHARTER_* settings reach the subprocess. */
@@ -44,12 +53,48 @@ export function serverEnv(extra: Record<string, string>): Record<string, string>
   return { ...env, ...extra };
 }
 
+export interface NpxLauncher {
+  command: string;
+  prefixArgs: string[];
+}
+
+/**
+ * How to start npx. On Windows the launcher on PATH is npx.cmd, which
+ * execFile cannot spawn directly, so run npm's npx-cli.js with this Node
+ * instead: beside node.exe in a standard install, or beside an npx.cmd on
+ * PATH. Null when no npm CLI script is found, so the caller can say so
+ * instead of reporting a launch failure as unreadable output.
+ */
+export function npxLauncher(
+  platform: string = process.platform,
+  execPath: string = process.execPath,
+  pathEnv: string = process.env.PATH ?? process.env.Path ?? "",
+  exists: (path: string) => boolean = existsSync,
+): NpxLauncher | null {
+  if (platform !== "win32") return { command: "npx", prefixArgs: [] };
+  const dirs = [win32.dirname(execPath), ...pathEnv.split(";").filter(Boolean)];
+  for (const dir of dirs) {
+    const cli = win32.join(dir, "node_modules", "npm", "bin", "npx-cli.js");
+    if (exists(cli)) return { command: execPath, prefixArgs: [cli] };
+  }
+  return null;
+}
+
 export const cliRunner: CharterRunner = {
   run(args, env) {
     return new Promise((resolve, reject) => {
+      const launcher = npxLauncher();
+      if (!launcher) {
+        reject(
+          new CharterRefusal(
+            "could not find npm's npx-cli.js beside Node or on PATH; charter-mcp was not started",
+          ),
+        );
+        return;
+      }
       execFile(
-        "npx",
-        ["-y", CHARTER_MCP, ...args],
+        launcher.command,
+        [...launcher.prefixArgs, "-y", CHARTER_MCP, ...args],
         { env: serverEnv(env), timeout: 240_000, maxBuffer: 4 * 1024 * 1024 },
         (error, stdout) => {
           let parsed: unknown;

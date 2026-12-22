@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { createCharterPlugin } from "../index.js";
-import type { CharterRunner } from "../charter.js";
+import { npxLauncher, type CharterRunner } from "../charter.js";
 
 const LEASE_ID = "0123456789abcdef0123456789abcdef";
 
@@ -268,4 +268,22 @@ test("extend refuses a malformed lease id before any command", async () => {
   );
   assert.equal(result.success, false);
   assert.equal(calls.length, 0);
+});
+
+test("on Windows npx runs through npm's CLI script, not the .cmd shim", () => {
+  const besideNode = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js";
+  assert.deepEqual(
+    npxLauncher("win32", "C:\\Program Files\\nodejs\\node.exe", "", (p) => p === besideNode),
+    { command: "C:\\Program Files\\nodejs\\node.exe", prefixArgs: [besideNode] },
+  );
+  const onPath = "C:\\tools\\node\\node_modules\\npm\\bin\\npx-cli.js";
+  assert.deepEqual(
+    npxLauncher("win32", "C:\\elsewhere\\node.exe", "C:\\tools\\node;C:\\other", (p) => p === onPath),
+    { command: "C:\\elsewhere\\node.exe", prefixArgs: [onPath] },
+  );
+  assert.equal(npxLauncher("win32", "C:\\elsewhere\\node.exe", "", () => false), null);
+  assert.deepEqual(npxLauncher("linux", "/usr/bin/node", "", () => false), {
+    command: "npx",
+    prefixArgs: [],
+  });
 });
