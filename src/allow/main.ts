@@ -14,6 +14,8 @@ import { cycle, type BillerDeps } from './biller.js';
 import { baseChain, type Chain } from './chain.js';
 import { LOCK_BEAT_MS, takeLock } from './lock.js';
 import { emptyState, loadState, saveState, type AllowState } from './state.js';
+import { ServiceCore } from '../core/service.js';
+import { PULL } from './pull-rule.js';
 
 export const CYCLE_MS = 60_000;
 export const PROBLEM_MS = 3_600_000;
@@ -169,6 +171,23 @@ export function bootState(dir: string): AllowState {
   return existsSync(file) ? loadState(file) : emptyState();
 }
 
+// ---- charter-core ----
+
+/**
+ * CHARTER_CORE_PULL: charter-core for kind 7, the pull (src/allow/pull-rule.ts), run by this process with its records in
+ * `dir` (core-shadow.jsonl; core-state.json while on; core-differs.json in shadow). Undefined while off. A setting that is
+ * `shadow` or `on` while the program does not answer kind 7 stops the process.
+ */
+export async function pullCore(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  o: { program?: string; args?: string[]; answerMs?: number; waitMs?: number; log?: (m: string) => void } = {},
+): Promise<ServiceCore | undefined> {
+  const core = ServiceCore.create({ service: 'charter-allow', dataDir: dir, rules: [PULL], env, held: 'an allowance pull was not made', ...o });
+  await core?.require(env);
+  return core;
+}
+
 // ---- one iteration ----
 
 export interface OnceDeps {
@@ -181,6 +200,8 @@ export interface OnceDeps {
   runCycle?: (d: BillerDeps) => Promise<void>;
   /** Operator actions that are not problems (an abandoned refund). Default: console.log. */
   log?: (msg: string) => void;
+  /** charter-core, by CHARTER_CORE_PULL (`pullCore`); absent while off. */
+  core?: BillerDeps['core'];
 }
 
 /**
@@ -204,7 +225,7 @@ export async function runOnce(d: OnceDeps): Promise<void> {
     }
     if (stops) {
       try {
-        await (d.runCycle ?? cycle)({ door: d.door, chain: d.chain as Chain, state: d.state, save: () => saveState(join(d.dir, 'state.json'), d.state), now: d.now, problem, stops });
+        await (d.runCycle ?? cycle)({ door: d.door, chain: d.chain as Chain, state: d.state, save: () => saveState(join(d.dir, 'state.json'), d.state), now: d.now, problem, stops, ...(d.core ? { core: d.core } : {}) });
       } catch (e) {
         problem('cycle', errText(e));
       }
@@ -332,6 +353,8 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   beat.unref();
   // A state file that does not read back stops the process here: starting fresh could pull or refund twice.
   const state = bootState(dir);
+  // Before anything is pulled: a CHARTER_CORE_PULL ahead of the installed program stops the biller here (docs/ops.md).
+  const core = await pullCore(env, dir);
   const door = await doorClient({ doorUrl: env.CHARTER_ALLOW_DOOR_URL?.trim() || DEFAULT_DOOR, key, fundToken: allowToken, maxTickMicro: MAX_TICK_MICRO });
   const chain = baseChain({ key, rpcUrl });
   const signal = { stopped: false };
@@ -352,7 +375,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
         signal.stopped = true;
         return;
       }
-      await runOnce({ dir, state, door, chain, address, now: Date.now });
+      await runOnce({ dir, state, door, chain, address, now: Date.now, ...(core ? { core } : {}) });
     },
     sleep: (ms) => new Promise<void>((r) => {
       const t = setTimeout(r, ms);
@@ -363,6 +386,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
     }),
   });
   clearInterval(beat);
+  core?.stop();
   lock.release();
   console.log('charter-allow stopped');
 }

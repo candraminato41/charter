@@ -9,7 +9,9 @@ import { base } from 'viem/chains';
 import { BASE_USDC } from '../x402/seller.js';
 import { receiptSucceeded } from '../tx-receipt.js';
 import type { ReferralConfig } from './config.js';
+import type { PayoutCore } from './core-shadow.js';
 import { utcDay } from './ledger.js';
+import { payoutVerdict, type PayoutQuestion } from './payout-rule.js';
 import { errorReason } from './redact.js';
 import type { ReferralStore } from './referrals.js';
 
@@ -164,6 +166,12 @@ export interface PayoutDeps {
   now: () => number;
   info: (s: string) => void;
   alert: (s: string) => Promise<void>;
+  /**
+   * CHARTER_CORE_REFERRAL, kind 8 of charter-core. Unset: each payout is sized by the door's own rule (`payoutVerdict`) as
+   * before. In shadow the program is also told each decision. In charge a payout's intent is written, and it is sent, only
+   * on the program's yes to the door's own `pay`; with none nothing is sent, it stays owed, and the run ends.
+   */
+  core?: PayoutCore;
 }
 
 const unresolved = (id: string) => `unresolved payout ${id}`;
@@ -261,7 +269,9 @@ export function guardedPayouts(runOnce: () => Promise<void>, applyOps: () => voi
 
 /**
  * One payout run. Never throws. The balance is re-read before each send and the smaller of it and the run's own
- * running balance is used; the run ends at an unreadable balance or at the first unknown outcome.
+ * running balance is used; the run ends at an unreadable balance or at the first unknown outcome. Each payout is sized by
+ * `payoutVerdict` (kind 8), asked with that balance; in charge the program's yes comes before the intent is written, and the
+ * run ends without one, or when the balance, read again after it, is lower than the one asked about.
  */
 export async function payoutOnce(d: PayoutDeps): Promise<void> {
   try {
@@ -282,10 +292,17 @@ export async function payoutOnce(d: PayoutDeps): Promise<void> {
       const to = r.address as `0x${string}`;
       const at = d.now();
       // Part of what is owed when the day's cap has less room: the rest stays owed and keeps its owedSince.
-      const left = d.cfg.dailyCap - d.log.intendedOn(utcDay(at));
-      const owed = r.earned - r.paid;
-      const amount = owed < left ? owed : left;
-      if (amount < d.cfg.minPayout || amount <= 0n) continue;
+      // A cap lowered during the day leaves less than nothing: that is nothing left.
+      const capLeft = d.cfg.dailyCap - d.log.intendedOn(utcDay(at));
+      const ask = (bal: bigint): PayoutQuestion => ({ owed: r.earned - r.paid, left: capLeft > 0n ? capLeft : 0n, min: d.cfg.minPayout, balance: bal, keep: d.cfg.keep });
+      // Too little owed or left of the cap is skipped before the balance is re-read: that answer does not depend on it.
+      const first = ask(balance);
+      const early = payoutVerdict(first);
+      if ('no' in early && early.no === 'min') {
+        // In shadow the program is told; in charge a refusal of the door's own needs no yes.
+        if (!d.core?.inCharge) d.core?.ask(to, first, early);
+        continue;
+      }
       // Re-read before each send: host channel deposits leave the same wallet while a run is in flight.
       let fresh: bigint;
       try {
@@ -295,9 +312,34 @@ export async function payoutOnce(d: PayoutDeps): Promise<void> {
         return;
       }
       if (fresh < balance) balance = fresh;
-      if (balance - amount < d.cfg.keep) {
-        await quietly(d.alert, `referral payout skipped: wallet short for ${to}`);
+      // Asked with the balance just re-read (the lower of the two): in charge it is read once more after the yes.
+      const q = ask(balance);
+      const ours = payoutVerdict(q);
+      if (!d.core?.inCharge) d.core?.ask(to, q, ours);
+      if (!('pay' in ours)) {
+        await quietly(d.alert, ours.no === 'short' ? `referral payout skipped: wallet short for ${to}` : `referral payout skipped: a number for ${to} is past 64 bits`);
         continue;
+      }
+      const amount = ours.pay;
+      // In charge: no intent without the program's yes, so nothing is left open that a later run would hold as a send in
+      // flight. What is owed stays owed, with its owedSince; the next run asks again.
+      if (d.core?.inCharge && !(await d.core.decide(to, q, ours))) {
+        await quietly(d.alert, `referral payout held: charter-core gave no yes to ${amount} micro-USDC to ${to}; still owed, tried again next run`);
+        return;
+      }
+      // The program may have taken seconds, and host deposits leave the same wallet: the yes is for the balance it was asked about.
+      if (d.core?.inCharge) {
+        let after: bigint;
+        try {
+          after = await d.balance();
+        } catch {
+          await quietly(d.alert, `referral payout held: the balance could not be read again after charter-core answered; nothing sent to ${to}, still owed, tried again next run`);
+          return;
+        }
+        if (after < q.balance) {
+          await quietly(d.alert, `referral payout held: the balance fell from ${q.balance} to ${after} micro-USDC while charter-core was asked; nothing sent to ${to}, still owed, tried again next run`);
+          return;
+        }
       }
       const id = d.log.intent(to, amount, at);
       let res: SendResult;

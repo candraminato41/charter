@@ -11,6 +11,8 @@ import { doorClient, usdcBalance, type DoorClient } from './door-client.js';
 import { judge, JUDGE_API_VERSION, JUDGE_TIMEOUT_MS, uncountedJudgeError } from './judge.js';
 import { cycle, DEFAULT_GRANT_HOMES_PER_HOST, DEFAULT_GRANT_MIN_LEASES, GRANT_HOURS, makeJudgeOne, MAX_TICK_MICRO, type CycleDeps } from './paymaster.js';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
+import { ServiceCore } from '../core/service.js';
+import { COMMITMENT, DAY_CAP } from './grant-rule.js';
 
 export const CYCLE_MS = 60_000;
 export const PROBLEM_MS = 3_600_000;
@@ -141,6 +143,23 @@ export function grantHomesPerHost(env: NodeJS.ProcessEnv): number {
   return Number(raw);
 }
 
+// ---- charter-core ----
+
+/**
+ * CHARTER_CORE_GRANT: charter-core for kinds 5 and 6, the day cap and the commitment (src/fund/grant-rule.ts), run by this
+ * process with its records in `dir` (core-shadow.jsonl; core-state.json while on; core-differs.json in shadow). Undefined
+ * while off. A setting that is `shadow` or `on` while the program does not answer those kinds stops the process.
+ */
+export async function grantCore(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  o: { program?: string; args?: string[]; answerMs?: number; waitMs?: number; log?: (m: string) => void } = {},
+): Promise<ServiceCore | undefined> {
+  const core = ServiceCore.create({ service: 'charter-fund', dataDir: dir, rules: [DAY_CAP, COMMITMENT], env, held: 'a grant payment was not made', ...o });
+  await core?.require(env);
+  return core;
+}
+
 // ---- one iteration ----
 
 export interface OnceDeps {
@@ -156,6 +175,8 @@ export interface OnceDeps {
   minLeases?: number;
   /** Live grant homes one host may hold. */
   grantHomesPerHost?: number;
+  /** charter-core, by CHARTER_CORE_GRANT (`grantCore`); absent while off. */
+  core?: CycleDeps['core'];
 }
 
 /**
@@ -183,6 +204,7 @@ export async function runOnce(d: OnceDeps): Promise<void> {
           save: () => saveState(join(d.dir, 'state.json'), d.state), problem, judgeOne: d.judgeOne,
           lastBalanceMicro: () => lastBalance(d.dir), ...(d.minLeases !== undefined ? { minLeases: d.minLeases } : {}),
           ...(d.grantHomesPerHost !== undefined ? { grantHomesPerHost: d.grantHomesPerHost } : {}),
+          ...(d.core ? { core: d.core } : {}),
         });
       } catch (e) {
         problem('cycle', errText(e));
@@ -343,6 +365,8 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   addSecrets(rpcUrl, fundToken, judgeKey, key, key.slice(2));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const state = existsSync(join(dir, 'state.json')) ? loadState(join(dir, 'state.json')) : emptyState();
+  // Before anything is paid: a CHARTER_CORE_GRANT ahead of the installed program stops the fund here (docs/ops.md).
+  const core = await grantCore(env, dir);
 
   const door = await doorClient({ doorUrl: env.CHARTER_FUND_DOOR_URL?.trim() || DEFAULT_DOOR, key, fundToken, maxTickMicro: MAX_TICK_MICRO });
   // No SDK retries: a failed call is retried by the next cycle, so one call never outlasts its timeout.
@@ -368,7 +392,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   const grantCap = grantHomesPerHost(env);
   await runLoop({
     signal,
-    once: () => runOnce({ dir, state, door, address, balance: () => usdcBalance(address, rpcUrl), now: Date.now, judgeOne, minLeases: grantMinLeases, grantHomesPerHost: grantCap }),
+    once: () => runOnce({ dir, state, door, address, balance: () => usdcBalance(address, rpcUrl), now: Date.now, judgeOne, minLeases: grantMinLeases, grantHomesPerHost: grantCap, ...(core ? { core } : {}) }),
     sleep: (ms) => new Promise<void>((r) => {
       const t = setTimeout(r, ms);
       wake = () => {
@@ -377,6 +401,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
       };
     }),
   });
+  core?.stop();
   console.log('charter-fund stopped');
 }
 

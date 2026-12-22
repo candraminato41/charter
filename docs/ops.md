@@ -13,6 +13,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | what | where | schedule | alerts |
 | --- | --- | --- | --- |
 | door canary + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
+| charter-core, in charge: not answering (key `core`), something held back (key `core-held`); in shadow: a difference, or no answers (key `core-shadow`) (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
 | door data backup (`charter-backup-pull.sh`) | the Air, launchd `com.drew.charter-backup` | nightly 03:40 Air local | none yet: `~/charter-backups/pull.log` records each run |
 | the first host (`charter-host`) | hel1 since the open-hosts cut-over, registered like any host (the `toon2` VM on the Air before) | always on | the canary sees its offer vanish |
 | the grant fund (`charter-fund`, container) | the Hetzner box, beside `charter-door` | loop, one cycle every 60 s | `charter-fund-check.sh`, in the 5 minute check |
@@ -149,6 +150,28 @@ cannot point the door at itself; loopback and private addresses are refused anyw
 where it reads channels and sends withdrawals. Capital in use: `capital.json` in the data dir; hosts and
 their records: `hosts.json`, or `GET /v1/hosts`.
 
+### A host that answers a voucher by asking again
+
+One tick, one voucher. When a host answers a voucher with a second 402 (x402's corrective "mismatch"), the door
+may sign again only on top of what the host had charged before the call. If it will not or cannot pay that
+second request, the tick ends as `unexpected_payment`: the lease stops, the host counts a failure, and the
+tick's whole price is booked as a loss against that host, because it still holds a voucher good for that price.
+This holds when the door's own limits stopped the second payment (the first deposit still unconfirmed, or no
+capital for a top-up), and whatever the host says it charged (0, or 1 micro-USDC). Before this rule those two
+limits answered the renter 503 `capacity` with nothing booked, and a host that said it charged 1 was booked 1.
+
+It holds too when `charter-core` is in charge and gives no answer for the second payment: the tick is booked and the host
+answers for it.
+
+One case it does not cover. A host that takes the voucher and answers a plain 500, or a 402 that is not a mismatch,
+triggers no second payment: it counts a failure, with no loss booked.
+
+The trade-off: an honest host that reports a genuine mismatch on a tick that carried the door's deposit is
+blamed the same way, and the door books one tick price it may never lose. The same goes for an honest host
+whose earlier answer was lost, when the corrected voucher needs a top-up and the door has no capital for it.
+The door cannot tell those hosts from one keeping the voucher. A refusal before any voucher has left in the call is unchanged: 503 `capacity`,
+nothing booked, no blame.
+
 ## Daily sweep
 
 The door's payer wallet is the renters' payTo and funds host channels. Once a day (and at boot) the door sends
@@ -156,7 +179,9 @@ every USDC above `CHARTER_SWEEP_KEEP` (micro-USDC, default 15000000) to `CHARTER
 Channel deposits are already out of the wallet, so only the free balance is swept. The transfer is a Base USDC
 `transfer` from the payer key, so the payer wallet must keep a little ETH for gas. A failed sweep logs at error
 level with the prefix `charter-door sweep failed:`; the ops check can grep for it. A success logs the amount and
-the transaction hash, never the key. With referrals on, the payouts run just before the sweep and the sweep keeps
+the transaction hash, never the key. With `CHARTER_CORE_SWEEP=on` (kind 9, "charter-core in charge" below) a sweep the
+program gives no yes to is not sent and logs `charter-door sweep held: charter-core gave no yes to <amount> micro-USDC to
+<address>; tried again at the next sweep`. With referrals on, the payouts run just before the sweep and the sweep keeps
 what referrers are owed (see Referrals).
 
 ## Referrals
@@ -222,6 +247,11 @@ mid-flight; if the run is still going after that, it stops anyway and the open i
   a crash, without the reason: `referral payout unresolved: <payoutId>, <amount> micro-USDC to <address>;
   address held`. Grep for the common prefix `referral payout unresolved: <payoutId>`. Resolve it by hand
   (below). Until then the amount counts against the day's cap.
+- `referral payout held: charter-core gave no yes to <amount> micro-USDC to <address>; still owed, tried again next run`:
+  only with `CHARTER_CORE_REFERRAL=on` (kind 8 in charge, "charter-core in charge" below). Nothing was sent and nothing was
+  written to the payout log; the amount stays owed and the run stopped there. `core-state.json` alerts too.
+- `referral payout skipped: a number for <address> is past 64 bits`: a number of its question is negative or over
+  2^64 - 1, which no real balance or setting reaches. Nothing was written for it. Read the log.
 - `referral payout run failed: <reason>`: an unexpected error stopped the run. Read the log.
 - `charter-door referral accrual failed: <reason>`: a store write failed on a renter's request. The request
   went through; the hour was not counted. Check the data dir (disk, permissions).
@@ -477,6 +507,8 @@ plain SSH in at the host's public address (`access.ssh`; an onion is optional). 
 
 **The Hermes image.** `charter-hermes` is `charter-home` plus Hermes Agent 0.22.7, the `charter` CLI and a default boot (design: `docs/superpowers/specs/2026-11-05-hermes-in-a-box-design.md`). Build order, in the VM: `docker build -t charter-home jobs/home` first, then from the repo root after `npm run build`: `docker build -f jobs/hermes/Dockerfile -t charter-hermes .`. Add `charter-hermes` to `CHARTER_ALLOW_IMAGES`. It is one moving tag, and the Hermes version is pinned in the Dockerfile (`HERMES_VERSION`, with the tarball's SHA-256). A rebuild reaches a running box only at its next re-create, never in place. Size: 1.94 GB on toon2 on the trixie base (842 MB shared `charter-home`; it was 1.73 GB on the 709 MB bookworm base), with Hermes app 186 MB, venv 360 MB, Python 92 MB, charter 136 MB. Memory in a live box: gateway 348 MB, payer 153 MB, renew 140 MB of the 1 GiB. The one home slot is Edison's while Edison lives there; a second home needs a grown VM or a second host.
 
+**The Rattle image.** `charter-rattle-home` is `charter-home` plus Rattle's compiler, its proved library, and `rattle-crate` (`new`, `prove`, `build`). All of it is in `/opt/rattle`, read-only and from the image, so a root home's 40 GiB disk starts with 0.5 GiB used as any other does, and the 3.2 GB toolchain is never copied. Its licence and notices are in `/opt/rattle/root`. On the Rattle host an open took 6.4 s and SSH answered 0.4 s after the first payment (2026-12-20).
+
 **The base, and `charter-x402`.** Since the 2026-11-16 build `charter-home` is Debian trixie (glibc 2.41, Python 3.13, OpenSSH 10), 842 MB; it was bookworm (glibc 2.36), on which a binary built on a current distribution does not start (`GLIBC_2.39 not found`, OpenHuman's aarch64 release). `--build-arg BASE=debian:bookworm-slim` builds the old box. A disk outlives the image, so what a tenant built against the old base can break at its next re-create: a venv made with Debian's `python3` (3.11 then, 3.13 now) must be made again; a `uv` Python, Node modules and static binaries are untouched. The image also carries `charter-x402` (`/opt/x402`, 93 MB; source `jobs/home/x402-rent.mjs`): a tenant with only a Base wallet opens and renews through the door with it, `exact` only. The sshd now answers the SFTP subsystem, so a plain `scp` works; before, only `scp -O` did.
 
 **A home paid through the door (TOON era).** Each tick a tenant pays the door by x402, the door pays the host 7000 out of its own Solana channel: about 0.17 USDC a day for one home. On 2026-11-16 that channel had 1.82 USDC of headroom, so one x402 home brings "Charter door headroom low" (under 0.30) in about 9 days, and a second halves that. The door earns the same amount on Base meanwhile; the outbound side still has to be rotated by hand (docs/demo.md, "Channel rotation"), with the door stopped. Rotate before a long-lived tenant arrives, not when the alert fires.
@@ -582,7 +614,7 @@ Checked on hel1, 2026-11-22, in a paid home (lease 4960a1a5): `apt-get update` a
 
 **Building images on a host with `charter-job-egress`.** That unit drops everything docker0 forwards, and `docker build` runs its steps on docker0, so a build step that needs the network (apt, a download) fails with `Temporary failure resolving`. Build with the host's network: `docker build --network host -t charter-home jobs/home`, and the same flag for `charter-hermes`. Tag the old images first (`docker tag charter-home:latest charter-home:pre-<date>`) so a bad build can be undone.
 
-**Home disk size, `CHARTER_HOME_DISK_GIB`.** Each new home gets a sparse ext4 image of that many GiB (default 2; hel1 runs 10 since 2026-11-22, on a 150 GB disk) and the offer advertises it as `home.diskGiB`. A home that already has a disk keeps it at the size it was made with. Before making a disk the host checks that free space, less what every existing image may still grow by (its full size less the blocks it holds), less the new disk, leaves 3 GiB; otherwise the open answers `boot_failed` (`no disk`). So the worst case, every disk full, never fills the host. What that costs: a renter who fills a disk and lets the lease lapse holds that space for the 7 days of retention, and enough of those refuse new homes until the sweep removes them. `du -sh --apparent-size <homes>/*/disk.img` against `du -sh` of the same shows committed against used.
+**Home disk size, `CHARTER_HOME_DISK_GIB`.** Each new home gets a sparse ext4 image of that many GiB (default 2; hel1 runs 10 since 2026-11-22, on a 150 GB disk) and the offer advertises it as `home.diskGiB`. A home that already has a disk keeps it at the size it was made with. Before making a disk the host checks that free space, less what every existing image may still grow by (its full size less the blocks it holds), less the new disk, leaves 3 GiB; otherwise the open answers `busy` (`no_disk`), and `home.free` never counts more slots than new disks fit. A renter coming back to a kept disk needs no new one. So the worst case, every disk full, never fills the host. What that costs: a renter who fills a disk and lets the lease lapse holds that space for its hold (1 day after a short stay, 7 after a long one), and enough of those refuse new homes until the sweep removes them. `du -sh --apparent-size <homes>/*/disk.img` against `du -sh` of the same shows committed against used.
 
 **Job DNS, `CHARTER_JOB_DNS`.** The fetch job looks each name up itself before it lets a request go
 (its guard against private addresses), so a job container needs a resolver. Docker's default hands it
@@ -599,7 +631,8 @@ answers, and the same with `--dns 1.1.1.1` times out. A lookup through anon take
 reads the door's ledger for leases still paid, asks the door once per lease whether it is a home
 (cached in `/var/lib/charter-ops/home-ssh-<leaseId>.cache`), and probes each public `host:port` from
 outside with `nc`: the banner must start `SSH-`. Three misses in a row alert under
-`home-ssh-<homeId>`; one `recovered` when it answers again. Onion-only access is skipped (the home
+`home-ssh-<homeId>`; one `recovered` when it answers again. A home that gives no answer is looked up at the
+door first: asleep is not a miss (unless its host failed to wake it), and a lease that is over is dropped quietly. Onion-only access is skipped (the home
 watch in the host covers that). Run it by hand without `--alert` for one line a home.
 
 Check, on the host:
@@ -641,9 +674,10 @@ limactl shell toon2 -- jq . ~/.local/share/charter/homes.json
 ```
 
 **The sweep.** Once an hour charter-host removes every home with no live lease whose `lastClosedAt`
-is more than 7 days old: the docker volume, the disk image, the onion keys and the record. A home
+is older than its hold (7 days once the home has paid 24 hours in all, 1 day before that; always 7 days for a home whose
+record has no `shortHold`, made before 2026-12-15's rule): the docker volume, the disk image, the onion keys and the record. A home
 whose lease closed without ever paying a tick is removed at close instead. Nothing else deletes a
-home. Before creating a disk the host refuses the open (`boot_failed`, no disk) when less than 3 GiB
+home. Before creating a disk the host refuses the open (`busy`, `no_disk`) when less than 3 GiB
 of the VM's disk would stay free.
 
 **What the operator can see.** The disk is plaintext and any container can be entered with `docker
@@ -680,6 +714,57 @@ that file and the next run records everything as seen again without sending. The
 not the image, so the message cannot say whether a lease is a home or a job. Dry run:
 `USAGE_SHOW_ALL=1 charter-usage-check.sh` prints every message it would ever send and changes nothing.
 Sends go through `charter-alert.sh usage event`, which always sends and keeps no state. Installed 2026-11-22.
+
+## Bounties
+
+Paid tasks done from a home (`src/door/bounties.ts`), listed at `/bounties`. The routes exist only while
+`CHARTER_BOUNTIES_OPEN_AT` is set in `door.env`. The door takes claims into `bounty-claims.jsonl`; a person
+reads each one, pays it by hand from the grant fund wallet and records it. Run the commands as the other door
+commands, for example
+`docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js bounties list`:
+
+```sh
+charter-door bounties list
+charter-door bounties show <claimId>
+charter-door bounties check <claimId>            # before paying: the limits, and a network-week file
+charter-door bounties paid <claimId> <payoutTx>  # after paying
+charter-door bounties reject <claimId> <reason>  # the claimer reads the reason
+```
+
+Run `check` before sending any money. `paid` refuses a payout past a limit, but by then the money has gone. `check` moves and records nothing.
+It says `PASS` when a script could check the whole proof, `READ IT` when the limits allow the payout and a
+person must check the proof, and `FAIL` with the reason otherwise. It also prints the host and its rent, and
+warns when the claimer is paid by the host it rents from: that wallet's rent cost it almost nothing.
+
+### Recurring bounties
+
+A recurring bounty (`src/door/recurring.ts`) pays a wallet once per period for a home it kept paid. Each has
+takers per period, a number of periods and a total cap in USDC. Pending claims count to all three when a claim
+comes in, so reject a bad claim to free its place. One person can use several wallets; each needs its own home
+and its own paid hours, and the takers and the cap bound what that can cost. Both are **off** by default.
+`weekly-fault` is the one to turn on. `network-week` is on hold until someone asks for its data.
+
+| id | pays | per period | periods | most it can cost | checked by |
+| --- | --- | --- | --- | --- | --- |
+| `network-week` | 3 USDC | 2 takers a week | 4 | 24 USDC | `bounties check`, a script |
+| `weekly-fault` | 3 USDC | 1 taker a week | 4 | 12 USDC | a person, rerunning one command |
+
+To turn one on:
+
+1. Set its pay, takers, periods and cap in `RECURRING_BOUNTIES`, update the table above and the total in
+   `recurring.test.ts`, and deploy the door.
+2. Check that the grant fund wallet holds the most it can cost, beside the open one-off bounties and grants.
+3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=weekly-fault@<date>T00:00:00Z` (comma separated for more than one;
+   each start is a UTC midnight, a Monday by preference, and a few days ahead so a home can be open when it
+   begins). `CHARTER_BOUNTIES_OPEN_AT` must stay set. Recreate the door.
+4. Install the current `charter-usage-check.sh` on the box, so an alert names the period.
+5. Read `GET /v1/bounties`: the bounty is there with `status: "not_open"` and `nextPeriodOpensAt`.
+
+To stop one, take it out of the variable and recreate the door. Claims already made can still be paid or
+rejected. Moving a start does not reopen a paid period and does not add periods.
+
+`network-week` receipts prove that each day's log existed soon after that day and came from the home's lease.
+They do not prove that the numbers in it are true.
 
 ## Grant fund
 
@@ -1023,14 +1108,30 @@ reputation of the host's own address or share cookies with it.
 `docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js web block <homeId>`
 (`web unblock <homeId>`, `web list`). The home id is the 16 hex in the name after the `h`. The running door
 reads the file (`web-blocks.json` in its data dir): a lease already running is turned off at its host
-within a minute (the door's signed `POST /v1/leases/:id/web`), and every later lease on that home is
+within a minute (the door's signed `POST /v1/leases/:id/web`, body `{ "web": true | false | "static" }`), and every later lease on that home is
 opened with no web address. Off means the name answers 404, no certificate is ordered for it, and the
 lease status carries no `access.http`; SSH and the lease itself are untouched. `unblock` turns a running
 lease on again within a minute.
 
-**Grant homes have none.** A home the fund has approved or is paying for is opened with no web address
-(job arg `WEB=0`), and unblocking never turns one on. A lease its renter opens after the grant is over is
-an ordinary one.
+**Static files (`home.staticWeb`).** A home's `~/charter-public` (`/home/tenant/charter-public`) is served at its
+address by `charter-host` itself. The router copies the folder out of the box with
+`docker cp charter-<lease>:/home/tenant/charter-public -`, parses that archive in memory and answers GET and HEAD
+from it; it reads the folder again at most every 10 seconds, and only while someone asks. Regular files only:
+symlinks, hard links, devices and hidden names (but `.well-known`) are dropped, nothing is written to the host's
+disk, and nothing in the home takes part in the answer. Over 20 MiB or 1000 files the site answers 503. The cap is
+what the host holds in memory for a home, so homes times 20 MiB is the most this adds. On a home with full
+web, the files answer only when nothing does on port 8080. The router logs `published files not read` when `docker cp` fails.
+
+**Grant homes are static until the grantee pays.** A home the fund has approved or is paying for is opened with
+job arg `WEB=static` while the grantee has paid no hour of their own: the router never connects to the home, so
+root inside it cannot turn the address into a service. On a host whose offer does not say `home.staticWeb` it is
+opened with `WEB=0` (no address) instead. Once the fund sees an hour it did not pay (`renewedByGrantee`), the door
+turns full web on within a minute (the same pass that applies blocks), and it stays on after the grant ends. A
+block wins over both. A lease its renter opens after a grant that ended unpaid is an ordinary one. You serve what a
+stranger published for free: the block command above is the answer to a complaint.
+
+**Rolling a host back** to a version without `home.staticWeb` while a grant home is static: the old version reads
+`WEB=static` as full web until the door sees the old offer and sends off. Block the static homes at the door first.
 
 **How it is wired.** The home's port 8080 is published on the host's loopback only (`127.0.0.1:<SSH
 port + 1000>`, so 23000 to 23099), never on the public address. `charter-host` runs a web router on
@@ -1054,6 +1155,578 @@ its container is made (a new lease, or a restart of the home by the host).
 **Limits.** Plain HTTP requests only (no WebSocket), 1 MB request bodies (Caddy), a 60 s wait for the
 home to start answering. One certificate per home name, so a host is bounded by its CA's limits on new
 certificates per registered domain in a week.
+
+## Sleeping homes
+
+A sleeping home has no container. Its disk and port stay, it holds no home slot, and one paid hour lasts 12 hours.
+Design, prices and failure handling: `docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
+
+**Two switches, both off by default.** `CHARTER_HOME_SLEEP_MAX=<n>` in the host's env is how many homes may use sleep
+at once (restart `charter-host`). `CHARTER_DOOR_SLEEP=1` in `door.env` adds the `/sleep` and `/wake` routes and shows
+`home.sleep` in offers (recreate `charter-door`). Turn the host on first and off last.
+
+**Before raising the number,** count disks. Free space must hold a full disk for every slot and every sleep place,
+plus the kept disks of closed homes, plus the 3 GiB floor. `home.free` already counts the disks that fit, so a full
+disk refuses new homes and never an existing one.
+
+**Seeing it.** `charter-home-watch.sh` prints a sleeping home as asleep and does not probe its SSH. In `leases.json`
+the lease stays `running` and carries `sleep`: `phase` is `stopping`, `asleep`, `waking` or, between sleeps of a
+repeating schedule, `awake`; `wakeError` and `failures` say why a wake did not work. The host tries a failed wake again
+after 1 minute, then 2, up to 10, and bills the sleep rate meanwhile.
+
+**By hand.** `charter wake <leaseId>` wakes a home. Nobody pays at a sleep or a wake: both only rewrite `paidThrough`,
+`now + 12 x (time left)` asleep and `now + (time left) / 12` awake again. `paidIntervals` never moves.
+
+**Turning it off.** Remove `CHARTER_DOOR_SLEEP` and recreate the door: no new sleeps, and no wake by hand. Set
+`CHARTER_HOME_SLEEP_MAX=0` and restart the host: the same from its side. Homes already asleep still wake on their
+schedule at the price they were promised. One with no wake time would sleep until its paid time ends, so wake those
+first. Do not roll the host back to a build without sleep while a home sleeps: the old build reads it as running and
+starts its box again (the renter gains time, no disk is lost).
+
+**Bounties.** For a home that has slept, the weekly bounty counts the hours whose payment settled in the week, from
+`tick-txs.jsonl`. That file has `exact` payments only, so hours paid from a browser's payment channel are not counted
+for such a home: check a claim like that by hand.
+
+## charter-core in shadow
+
+`charter-core` (`core/README.md`) says what the door may sign for one tick. With `CHARTER_CORE=shadow` the door asks it before
+every voucher, does not wait, and uses its own answer.
+**On since 2026-12-21 11:00Z**; the seven days end 2026-12-28 11:00Z at the earliest. Rollback image: `charter-door:pre-20261221-precore`.
+
+**Turning it on.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
+first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
+
+**Reading it.** One JSON line for each question, and hourly totals here and in the door's log. Good is only `start`s,
+`answer same=true`, and summaries with nothing wrong:
+
+```sh
+jq -r 'if .kind == "answer" then "answer same=\(.same)" elif .kind == "no_answer" then "no_answer \(.why)" elif .kind == "summary" then "summary wrong=\(.different + .otherVoucher + .unanswered + .lost > 0)" else .kind end' data/core-shadow.jsonl | sort | uniq -c
+```
+
+- `same=false`: the two disagree. `other_voucher`: the door signed a number other than its own rule gave. Stop the count of seven days
+  until each is explained.
+- `summary wrong=true`: one of the hour's totals is not 0. `lost` counts lines that did not reach this file: look in the door's log.
+- `no_answer`: the program was down, late (250 ms) or unreadable. No payment changed, but once it is in charge each of these is a tick
+  that is not signed.
+
+Seven days with only honest hosts show agreement on `sign`, not on refusals: those rest on the tests (`src/door/host-http.test.ts`).
+
+**Off.** Remove the setting and recreate the door. Nothing else depends on it.
+
+**Cost.** On x86-64 Linux (the same processor as the door's server, `scripts/core-timing.ts`, 2026-12-21): a tick against a host on the same machine
+takes 4.4 ms without it and 4.6 ms with it, of which asking is 0.03 ms. An answer comes in 0.2 ms, 1.4 ms at worst.
+
+## charter-core in charge
+
+With `CHARTER_CORE=on` the door signs a voucher only when `charter-core` gives the same number as its own rule. With no answer in
+3 s, a refusal or another number, nothing is signed or booked, the host is not blamed, and the renter gets 503 `retry_later`.
+What the door's own checks take (every kind in charge, and a deposit's turn) is not taken from the host's 30 s, or its 60 s with a
+deposit: the host's limit moves on by as much. The checks of one call have 30 s in all. The renter's payment still bounds the whole
+call: when the checks before its first voucher leave less than 5 s of it, nothing is sent and the renter gets 503 `retry_later`. Once
+a voucher has gone out in a call, a check that then fails is never the door's own wait: the tick is booked and the host answers for it.
+
+**Before turning it on.** Run the log again: `npx tsx scripts/core-replay.ts <a copy of data/core-shadow.jsonl>` on x86-64 Linux.
+Any difference, or any line of trouble, stops it.
+
+**Turning it on.** Install `deploy/ops` first (`install-box.sh`: it adds `charter-core-watch.service`), then set `CHARTER_CORE=on` in
+`door.env` and recreate `charter-door`. `charter-core-check.sh` must say `ok: charter-core answered`.
+
+**Off, or back to shadow.** Remove the setting, or set `shadow`, and recreate the door. That is the whole undo:
+
+```sh
+sed -i 's/^CHARTER_CORE=.*/CHARTER_CORE=shadow/' /root/charter-door/door.env
+docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build charter-door
+```
+
+**The alerts.** Two, each with its own key, so a noisy one never hides the other. "Charter core: the door's payments held back" (key
+`core-held`) comes within about 15 s of a payment that was not signed or sent; its recovery follows ten minutes after the last one held
+back. "Charter core: the door's payments" (key `core`) comes within about a minute when the program stays down, and recovers once it
+answers. `core-held` is one key for every kind: its message names the last thing held back, and `data/core-shadow.jsonl` has them all.
+
+- `no answer`, or `no right answer`: the program does not run or is too slow. `docker logs --since 10m charter-door | grep charter-core`.
+- A host id and an error of the disk or the chain (`ticks.json`, an RPC): the door's own record could not be read, so nothing is signed for
+  that host. Going back to shadow does not help with `ticks.json`: mend the file from the backup, never delete it.
+- `the door said ..., charter-core said ...`: the two rules differ. Go back to shadow and find out why; the line is in
+  `data/core-shadow.jsonl` as `"kind":"blocked"`.
+
+**How long there is.** Hourly homes are renewed 30 minutes before their paid time ends, and the allowance biller and the fund try again
+every 5 minutes. So homes start to close about 30 minutes after payments stop, not before. A job with a short interval is
+renewed half an interval ahead: at 30 s, it has 15 s. The door starts a stopped program again after 50 ms, then less often.
+
+**Checking a change.** On x86-64 Linux, `npx tsx scripts/core-faults.ts` kills the program and the door in the middle of payments for
+40 s and counts what was signed. `CHARTER_HOSTILE_SEEDS=1001-1300 node --import tsx --test --test-name-pattern='the real charter-core' src/door/host-http.test.ts`
+runs more random hostile hosts; run several ranges side by side.
+
+`ticks.json` beside each host's channel records says which tick each voucher was for. Never delete it: without it a host can be
+paid twice for a tick it failed. If it cannot be read, nothing is signed for that host.
+
+### At start, and a shadow period that counts
+
+A setting that is `on` and ahead of the program stops its service at start, before anything is paid (a host is the exception, "Kind 10"
+below). A setting in `shadow` never stops a service: when the program does not answer that kind within about 3 s, or is older than the
+kind, the service logs `charter-core in shadow: kind <n> ... is not compared`, writes it to `core-differs.json` (so the `-shadow` key
+alerts, "charter-core in shadow gives ... no answer"), goes on by its own rules, and tries again every minute. The alert stands until the
+program answers; from then on it is compared.
+
+The door, the fund, the biller and a host each log one line an hour, `charter-core (<setting> <mode>) since start: <n> asked, <n> the
+same, <n> different, <n> unanswered, ...`, and record it as `"kind":"summary"`. In the fund, the biller and a host, a kind in shadow that
+was asked during the hour and got no answer at all is written to `core-differs.json` too, and alerts.
+
+**A shadow period counts only if "the same" is above 0**, for each kind (`jq` over `core-shadow.jsonl`: `"kind":"answer"` with that
+`rule`). No difference and no alert is not enough: a kind that was never asked has shown nothing.
+
+### Kind 2: one price per tick (`CHARTER_CORE_RANGES`)
+
+The door's book in `ticks.json` decides whether one more voucher keeps a tick at one price over all of a host's channels.
+Kind 2 (`src/door/tick-range-rule.ts`, and `charter-core`) decides the same, and also refuses more than 8 parts for one tick, or
+parts out of order (`no many`, `no order`).
+
+- **Off (unset) or `shadow`:** the book decides exactly as before kind 2 existed, with no limit on parts. In `shadow` the door also
+  asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"ranges"`. A tick the book allows that kind 2
+  refuses is written there as `"kind":"ranges_differs"` and to `core-differs.json`, and `charter-core-check.sh` alerts on it
+  under its own key `core-shadow` ("charter-core in shadow differs from the door") for ten minutes. A difference in shadow never
+  mutes an alert of the in-charge checks (keys `core` and `core-held`), nor the other way round. Do not set `on` until each such line is understood.
+- **`on`:** the book decides by kind 2, and a voucher is written down as its tick's, and signed, only on the program's yes to the
+  door's own `take`. No answer, a refusal or another number signs nothing, blames no host, and the renter gets 503 `retry_later`,
+  also when the call runs out of time while it waits. `no many` or `no order` is the door's own record, not the host's doing: the
+  same 503, no blame, the lease is not stopped, and it alerts through `core-state.json` ("a payment was not signed"). The renter
+  gets 503 until the book is mended: mend `ticks.json` from the backup, never delete it.
+
+With `on`, a program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`, and one that does not start
+with `CHARTER_CORE_RANGES: charter-core did not start`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
+`src/door/host-http.test.ts`'s generator, `CHARTER_HOSTILE_SEEDS=<from>-<to> node --import tsx --test --test-name-pattern='ranges, the real charter-core' src/door/host-http.test.ts`),
+each run three times: the door alone, both kinds in shadow, both kinds in charge. None failed: every payment and tick came out as
+with the door alone, and every one of 134,695 questions in shadow and 125,383 in charge was answered as the door answered it.
+
+The full 100,000 hostile runs and the replay of the live door's records (`ticks.json` history and `core-shadow.jsonl`) through both
+sides are still to do before `CHARTER_CORE_RANGES` may be set to `on`.
+
+### Kind 3: how much the door deposits (`CHARTER_CORE_DEPOSIT`)
+
+`capitalAllocator` (`src/door/hosts.ts`) adds up what the door has at risk with every host of the same standing (passed a probe,
+or not) and asks `depositVerdict` (`src/door/deposit-rule.ts`): `give <deposit>` only when this host has less than one deposit at
+risk and the standing's total with the deposit stays at or under its cap; else `no host` or `no cap`. `charter-core` answers
+the same question as kind 3. An unknown or dropped host gets nothing and is not asked about.
+
+- **Off (unset) or `shadow`:** the door's own rule sizes each deposit, exactly as before. In `shadow` the door also asks
+  `charter-core` before each deposit and writes both answers to `core-shadow.jsonl` as `"rule":"deposit"`; a difference is
+  logged as `charter-core DIFFERS on deposit`, written to `core-differs.json`, and alerted on under the key `core-shadow`. Do
+  not set `on` until each such line is understood.
+- **`on`:** a deposit is signed only on the program's yes to the door's own `give`. No answer within 3 s, a refusal or another
+  number signs nothing (no deposit, no voucher), books nothing, blames no host, and the renter gets 503 `retry_later`; the
+  lease is not stopped and the same tick may be paid again. The wait counts as the door's own: a call that runs out of time
+  while it waits is not the host's fault. It alerts through `core-state.json` ("a payment was not signed"). A probe that
+  needs the deposit is not paid either, and is tried at a later round.
+  Deposits are taken one at a time, door-wide: from the moment a deposit's question is built until the capital book has it
+  (or the attempt ends), no other deposit is sized, so two can never see the same total, however slowly the program
+  answers. A deposit that waits for its turn waits as the door, never as the host; if its turn has not come within the
+  call's own time limit, nothing is signed and the renter gets 503 `retry_later`. In charge, the race between two hosts'
+  deposits is closed. Off and in shadow nothing waits, as before: the short window between sizing a deposit and booking it
+  (the signing and a few file writes) is still there, as it always was.
+
+With `on`, a program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 3 answered as
+`depositVerdict` answers them, and 2,000 random runs of the allocator (seeds 1 to 2000,
+`CHARTER_DEPOSIT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='deposit runs' src/door/deposit-rule.test.ts`): hosts
+register, pass and fail probes, are funded, charged and withdrawn. With kind 3 in charge every one of 13,144 deposits asked was
+answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the capital book) through both
+sides are still to do before `CHARTER_CORE_DEPOSIT` may be set to `on`.
+
+### Kind 4: deposits lost to timeouts (`CHARTER_CORE_TIMEOUT`)
+
+A tick that carries a deposit may time out while the deposit lands on chain, and the door may have paid without an answer. A
+host's first such timeout of the UTC day is the door's own wait (`deposit_timeout`, credited back if the deposit lapses) while
+all such losses that day stay at or under `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP`; past it, or a host's second that day, it is the
+host's (`host_refused`, against its daily loss budget). `timeoutOk` (`src/door/deposit-rule.ts`) and `charter-core` kind 4
+answer `ok`, `no cap` or `no too_big` for the day's total so far, this loss and the cap.
+
+- **Off (unset) or `shadow`:** the door's own comparison decides, exactly as before. In `shadow` the door also asks
+  `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"timeout"`; a difference is written to
+  `core-differs.json` and alerted on under the key `core-shadow`.
+- **`on`:** a first timeout of the day is booked as the door's own wait only on the program's yes to the door's own `ok`;
+  bookings are made one at a time, so two hosts' timeouts cannot both fit under the cap while the program is waited for.
+  Past the cap it is the host's as before, and nothing is asked. With no yes (no answer within 3 s, a refusal, another answer)
+  it is booked as neither: no loss on the lease, nothing against the day's cap or the host's budget, and the host is not
+  blamed. What it may have cost counts as the door's own unpaid spend (`DAILY_UNPAID_CAP`) and is not credited back if the
+  deposit lapses. The renter gets 502 `host_timeout` and the lease stops, as before. It alerts through `core-state.json`
+  ("a deposit timeout was not booked as the door's own wait").
+  **While the program is down** every first deposit timeout is therefore plain door spend: `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP`
+  does not count it, and neither does the host's daily loss budget, so a host whose deposits keep timing out is not hidden for
+  it. Only the door's daily cap on unpaid spend (`DAILY_UNPAID_CAP`) bounds the outage. If `core` alerts while deposits are
+  timing out, set `CHARTER_CORE_TIMEOUT` back to `shadow`.
+
+With `on`, a program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 4 answered as `timeoutOk`
+answers them, and 2,000 random days of deposit timeouts booked as the door books them, with lapses (seeds 1 to 2000,
+`CHARTER_TIMEOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='timeout runs' src/door/deposit-rule.test.ts`): with
+kind 4 in charge every one of 22,825 questions was answered as the door answered it, and every run came out as with the door
+alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the ledger's deposit timeouts)
+through both sides are still to do before `CHARTER_CORE_TIMEOUT` may be set to `on`.
+
+### Kinds 5 and 6: the grant fund (`CHARTER_CORE_GRANT`)
+
+The grant fund (`charter-fund`) runs its own `charter-core`, from `/app/core/bin` in its image, and asks it two things
+(`src/fund/grant-rule.ts`, `core/specs/Grant.antt`): kind 5, before each open, re-open and tick, whether the grant's spend
+that UTC day with this payment stays inside its day cap of 24 x tick x 1.5; kind 6, before it opens a new grant, whether
+the balance covers every live grant's hours left and 720 for the new one at the tick with a tenth more. The fund counts the
+hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no too_big` (a step past 64 bits).
+
+- **Off (unset):** the fund decides exactly as before; no program runs, and an old `core-state.json` is removed at start.
+- **`shadow`:** the fund's own rules decide. The fund also asks and writes both answers to
+  `/root/charter-fund/data/core-shadow.jsonl` as `"rule":"day_cap"` or `"rule":"commitment"`; an answer other than the fund's
+  is logged as `charter-core in shadow DIFFERS` and written to `/root/charter-fund/data/core-differs.json`.
+- **`on`:** a grant is opened, re-opened or paid an hour only on the program's yes to the fund's own `ok`. With none (no
+  answer within 3 s, a refusal, another answer, a program that will not start): nothing is paid, the fund's `health.json`
+  gets the problem `core` (so `charter-fund-check.sh` alerts under `fund`), and the next cycle, a minute later, asks again;
+  no 5-minute backoff is set. `core-state.json` in the fund's data folder says what was held back ("a grant payment was not
+  made"). The fund's own refusal (`daycap`, `commitment`) is asked of nobody and is not counted as held back. A grantee's
+  hour is due half an interval before it runs out, so homes start to close about 30 minutes after the program stops
+  answering, not before.
+  **What an outage never does:** a hold never ends a grant. A grant whose tick was held is marked (`coreHeldAt` in
+  `state.json`, kept across restarts, cleared once that hold is over: the tick is paid, by the fund or the grantee, or is
+  decided with no hold, as with the setting off again), so when its lease then closes that close
+  does not end the grant, even one that has re-opened before, and the re-open after it, once the program answers, is not
+  counted as the grant's one re-open. A close with no held tick ends a re-opened grant as before.
+  **What still runs:** an approved grant that has not opened expires `WAIT_MS` (`src/fund/paymaster.ts`) after its approval, outage or not.
+  An outage that long will have had the `core` problem, and `fund-core` and `fund-core-held` once their unit is installed, firing the whole time.
+
+With `on`, a program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
+does not start with `CHARTER_CORE_GRANT: charter-core did not start`. The undo is the setting: remove it from `fund.env`,
+or set `shadow`, and recreate `charter-fund`.
+
+**The watch (not installed).** `charter-core-check.sh` reads the fund's folder when told to:
+`CHARTER_CORE_KEY=fund-core charter-core-check.sh` (the folder defaults to `/root/charter-fund/data`; `CHARTER_CORE_DATA`
+names another). It alerts under `fund-core` (in charge, not answering), `fund-core-held` (something held back) and
+`fund-core-shadow` (a difference, or no answers, in shadow), never under the door's keys. Before `CHARTER_CORE_GRANT` is set to `shadow` on the box, install its unit by hand:
+
+```sh
+install -m 644 /opt/charter/deploy/ops/charter-fund-core-watch.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now charter-fund-core-watch.service
+```
+
+`install-box.sh` does not install it. It needs the fund's data folder readable by root, which it is.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 5 answered as
+`dayCapVerdict` answers them, and 200,000 of kind 6 as `commitmentVerdict` does (`src/fund/grant-rule.test.ts`); and 100
+random runs of the fund of 20 cycles each, 2,000 cycles in all (`CHARTER_GRANT_SEEDS=1-100 node --import tsx --test
+--test-name-pattern='grant runs' src/fund/paymaster.test.ts`): grants arrive and open, ticks come due, leases close and
+re-open, prices and the balance move and grants spend near their day cap. With both kinds in charge every one of 1,450
+questions was answered as the fund answered it, and every cycle came out as with the fund alone.
+
+The full 100,000 random runs and the replay of the fund's recorded questions (`core-shadow.jsonl` from a shadow period, and
+`state.json`'s day spends) through both sides are still to do before `CHARTER_CORE_GRANT` may be set to `on`.
+
+### Kind 7: the allowance biller's pull (`CHARTER_CORE_PULL`)
+
+The allowance biller (`charter-allow`) runs its own `charter-core`, from `/app/core/bin` in its image, and asks it kind 7
+(`src/allow/pull-rule.ts`, `core/specs/Pull.antt`) before every pull from a person's spend permission: with the credit it
+holds for the allowance, the tick and what the permission has left this period, how much to pull. It answers `pull <n>`
+(nothing when the credit covers a tick, or when what is left does not make one; else a day of ticks less the credit, or what
+is left when that is less) or `no too_big`. What a permission has left past 2^64 - 1 is sent as 2^64 - 1, which changes no
+answer.
+
+- **Off (unset):** the biller decides exactly as before; no program runs, and an old `core-state.json` is removed at start.
+- **`shadow`:** the biller's own rule decides. The biller also asks and writes both answers to
+  `/root/charter-allow/data/core-shadow.jsonl` as `"rule":"pull"`; an answer other than the biller's is written to
+  `/root/charter-allow/data/core-differs.json`.
+- **`on`:** the biller pulls exactly the program's amount, and only when it is the biller's own; `pull 0` too must be
+  agreed before the allowance is marked `spent_for_period`. With no yes (no answer within 3 s, another amount, a program
+  that will not start): nothing is pulled and no tick that needed the pull is paid, nothing is posted to the allowance's
+  record, the biller's `health.json` gets the problem `core` (so `charter-allow-check.sh` alerts), and the next cycle, a
+  minute later, asks again; no 5-minute backoff is set. `core-state.json` in the biller's data folder says what was held
+  back ("an allowance pull was not made"). A tick paid from credit already held asks nothing.
+  **What an outage never does:** a hold never ends an allowance, and a closed lease's re-open asks the program again
+  (`src/allow/biller.ts`, `reopen` through `haveCredit`); no close is counted against the allowance.
+  **What still runs:** an allowance whose home's lease stays closed ends as `home_gone` `LAPSE_END_MS` (7 days) after the
+  biller first saw it closed, outage or not; if the re-open waits on a pull the program will not answer, that can happen.
+  An outage that long will have had the `core` problem, and `allow-core` and `allow-core-held` once their unit is installed, firing the whole time.
+
+With `on`, a program without kind 7 stops the biller at start with `CHARTER_CORE_PULL needs a newer charter-core`, and one that does
+not start with `CHARTER_CORE_PULL: charter-core did not start`. The undo is the setting: remove it from `allow.env`, or set
+`shadow`, and recreate `charter-allow`.
+
+**The watch (not installed).** `CHARTER_CORE_KEY=allow-core charter-core-check.sh` reads `/root/charter-allow/data` and
+alerts under `allow-core`, `allow-core-held` and `allow-core-shadow`. Before `CHARTER_CORE_PULL` is set to `shadow` on the box, install its
+unit by hand:
+
+```sh
+install -m 644 /opt/charter/deploy/ops/charter-allow-core-watch.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now charter-allow-core-watch.service
+```
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 7 answered as
+`pullVerdict` answers them (`src/allow/pull-rule.test.ts`), and 100 random runs of the biller of 20 cycles each, 2,000
+cycles in all (`CHARTER_PULL_SEEDS=1-100 node --import tsx --test --test-name-pattern='pull runs' src/allow/biller.test.ts`):
+allowances arrive, ticks come due, prices, the permission's allowance and spend move, accounts are short and credit is
+held. With kind 7 in charge every one of 1,188 pulls asked was answered as the biller answered it, and every cycle came out
+as with the biller alone.
+
+The full 100,000 random runs and the replay of the biller's recorded questions (`core-shadow.jsonl` from a shadow period,
+and `state.json`'s pulls) through both sides are still to do before `CHARTER_CORE_PULL` may be set to `on`.
+
+### Kind 8: a referral payout (`CHARTER_CORE_REFERRAL`)
+
+Each referral payout run (just before the daily sweep, `src/door/referral-payouts.ts`) sizes every payout with `payoutVerdict`
+(`src/door/payout-rule.ts`): the lesser of what the referrer is owed and what `CHARTER_REFERRAL_DAILY_CAP` has left that UTC
+day, when that is more than 0 and at least `CHARTER_REFERRAL_MIN_PAYOUT`, and only when the wallet keeps
+`CHARTER_REFERRAL_KEEP`. The balance is the lower of the run's own running balance and the one re-read just before the send,
+and the question is asked after that re-read. `charter-core` answers the same question
+as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day is sent as 0 left.
+
+- **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the payout runs in
+  `src/door/payout-rule.test.ts` compare every read, send and alert with a copy of the old loop). In `shadow` the door also
+  asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"referral"`; a difference is written to
+  `core-differs.json` and alerted on under the key `core-shadow`.
+- **`on`:** a payout's intent is written to `referral-payouts.jsonl`, and the payout is sent, only on the program's yes to the
+  door's own `pay`, for exactly that amount. With no yes (no answer within 3 s, a refusal, another amount) nothing is sent,
+  no intent is written (so nothing is left open that the next start would hold as a send in flight), what is owed stays
+  owed with its `owedSince`, the address is not held, and the run ends with the alert `referral payout held: charter-core
+  gave no yes to ...; still owed, tried again next run`; `core-state.json` says "a referral payout was not sent". The next
+  run (the next sweep, a day later, or a restart) asks again. After the yes the balance is read once more: lower than the one asked
+  about, or unreadable, the run ends the same way with `referral payout held: the balance fell ...` and no intent. The door's own `no min` and `no short` ask nothing, as before.
+
+With `on`, a program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 8 answered as
+`payoutVerdict` answers them, and 2,000 random payout runs (seeds 1 to 2000,
+`CHARTER_PAYOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='payout runs' src/door/payout-rule.test.ts`):
+referrers earn, days pass, the balance falls between reads and is topped up, reads fail, sends are sent, revert, are not sent
+or are unknown, and the operator releases addresses and closes intents. Every payout was checked against what was owed, the
+day's cap and the float; with kind 8 off every run read, sent and alerted exactly as the old loop; with kind 8 in charge every
+one of 9,260 payouts asked was answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` from a shadow period, and
+`referral-payouts.jsonl` with the referral store) through both sides are still to do before `CHARTER_CORE_REFERRAL` may be
+set to `on`. Payouts run once a day, so this is a rule that fires less than once a day: both are required.
+
+### Kind 9: the daily sweep (`CHARTER_CORE_SWEEP`)
+
+Once a day (and at start) the door sweeps its wallet to `CHARTER_SWEEP_TO` (`src/door/sweep.ts`, "Daily sweep" above):
+`sweepAmount` gives the balance less `CHARTER_SWEEP_KEEP` and less what referrers are owed, when that is more than 0.
+`charter-core` answers the same question as kind 9: `send <amount>`, `no nothing`, or `no too_big` when the float and what
+is owed together pass 64 bits. The question is asked between computing the amount and the transfer. A number no line can carry
+(a `CHARTER_SWEEP_KEEP` of 20 digits, say) is asked of nobody: in `shadow` the door sweeps by its own arithmetic as before, with `on`
+it sends nothing, and in both it logs `charter-door sweep: past 64 bits or below 0: ...`. With the setting off it is as silent as before.
+
+- **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the sweep runs in
+  `src/door/sweep-rule.test.ts` compare every read, transfer and alert with a copy of the old `sweepOnce`). In `shadow` the
+  door also asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"sweep"`; a difference is written
+  to `core-differs.json` and alerted on under the key `core-shadow`.
+- **`on`:** the transfer is made only on the program's yes to the door's own `send`, for exactly that amount. With no yes
+  (no answer within 3 s, a refusal, another amount) nothing is sent, the door logs `charter-door sweep held: charter-core
+  gave no yes to ...; tried again at the next sweep`, and `core-state.json` says "the sweep was not sent". After the yes the balance
+  is read again: lower than the one asked about (a host deposit left the wallet meanwhile), or unreadable, nothing is sent and the
+  door logs `sweep held: the balance fell ...`. The money stays in
+  the door's wallet, which also funds host channels; the next sweep, a day later or at a restart, asks again. A sweep of
+  nothing asks nothing.
+
+With `on`, a program without kind 9 stops the door at start with `CHARTER_CORE_SWEEP needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 9 answered as
+`sweepAmount` answers them, and 2,000 random runs of 20 days each (seeds 1 to 2000,
+`CHARTER_SWEEP_SEEDS=1-2000 node --import tsx --test --test-name-pattern='sweep runs' src/door/sweep-rule.test.ts`): money
+comes in and leaves for host deposits, what is owed moves, the payout run before the sweep sometimes fails, reads and
+transfers fail, and the float is sometimes set past 64 bits. Every transfer was checked to be the balance read less the float
+and what is owed; with kind 9 off every run read, sent and alerted exactly as the old `sweepOnce`; with kind 9 in charge
+every one of 5,659 sweeps asked was answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's recorded questions (`core-shadow.jsonl` from a shadow period,
+and the `sweep:` lines of the door's log) through both sides are still to do before `CHARTER_CORE_SWEEP` may be set to
+`on`. The sweep runs once a day, so this is a rule that fires less than once a day: both are required.
+
+### Kind 10: paid time, asked by a host (`CHARTER_CORE_PAID`)
+
+A host credits a paid tick by moving the lease's paid time on by one interval at the rate in force: one paid hour lasts an
+hour awake and 12 asleep (`paidThroughAfter` in `src/lease.ts`). The host runs its own `charter-core`, from `core/bin` in its
+install (`npm install -g` of the repository carries it, as `npm pack` shows), and asks kind 10 (`src/host/paid-rule.ts`,
+`core/specs/Paid.antt`) in its tick handler with the paid time so far (or now, for the first tick), the interval and the rate.
+It answers `until <paid time>`, `no rate` or `no too_big`.
+
+**Where it is asked.** In the tick handler, before the host answers the door, so before the x402 gate settles the door's
+voucher: the gate settles only a 2xx answer (`src/host/x402.ts`). So when the host asks, no money has arrived for that
+tick, and a "no" costs the renter nothing.
+
+- **Off (unset):** no program runs and the host credits ticks exactly as before; an old `core-state.json` is removed at start.
+- **`shadow`:** the host credits its own number at once and answers as before, and also asks without waiting. Both answers
+  go to `core-shadow.jsonl` in `CHARTER_DATA_DIR` as `"rule":"paid"`, and an answer other than the host's to
+  `core-differs.json` there.
+- **`on`:** a tick is credited only on the program's yes to the very number the host would credit. With no yes (no answer
+  within about 3 s, a refusal, another number, a program that will not start) the host answers the door 500 `{"error":"internal"}`,
+  the answer of a host whose handler failed: nothing is credited, the job is not started (on a first tick), the door's
+  voucher is not settled, and `core-state.json` says "a paid tick was not credited". The door does not change: it treats
+  that answer as any failed tick (the renter's payment does not settle, the host is blamed for it, the same index may be
+  sent again). While on, one lease's ticks take turns from reading the lease to the answer, and a lease that another
+  writer changed during the wait (it fell asleep, say) is answered 500 too. The turn ends once the lease is written, so a
+  slow docker start or publish after that holds up no later tick.
+  The door sends ticks to a host one at a time, so with `CHARTER_CORE_PAID=on` and the program down every tick to that host
+  waits about 3 s in turn, across all its leases, and later ticks can pass their deadlines and be answered `retry_later`.
+  The renter is not charged in that case: nothing was sent to the host, and the renter's payment does not settle.
+  **With `CHARTER_CORE_PAID=on`, a program that is down makes this host fail ticks, so the door will treat it as a failing
+  host until the program is back.** Its homes then run out of paid time and close as any home whose ticks fail.
+
+**A machine that cannot run the program.** At start the host asks kind 10's known question, up to three times of about 3 s.
+With `on`, a host with no answer (a CPU without AVX2, a machine that is not x86-64 Linux, or a binary without kind 10) logs
+`ERROR: charter-core cannot answer kind 10 on this machine ... CHARTER_CORE_PAID=on is not used`, runs as with the setting off,
+its offer unchanged, until it is restarted, and leaves `notUsed` in `core-state.json`: `charter-core-check.sh` then fails under
+`host-core` ("CHARTER_CORE_PAID is on but the host runs without charter-core") until the setting is changed or a restart finds the
+program well. This is the one setting ahead of the program that does not stop its process. In `shadow` the host goes on asking,
+as every service does. Any value but `off`, `shadow` or `on` stops the host.
+
+The undo is the setting: remove it from `~/.config/charter/env`, or set `shadow`, then `systemctl --user restart charter-host`.
+
+**The watch (not installed).** `CHARTER_CORE_KEY=host-core charter-core-check.sh` reads `$CHARTER_DATA_DIR` (or
+`~/.local/share/charter`) and alerts under `host-core`, `host-core-held` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow`
+on a host, install `deploy/host/charter-host-core-watch.service` as the host user (its first lines say how).
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 10 answered as
+`paidVerdict` answers them, and 2,000 random host runs of 16 steps each (seeds 1 to 2000,
+`CHARTER_PAID_SEEDS=1-2000 node --import tsx --test --test-name-pattern='the real charter-core in charge' src/host/paid-rule.test.ts`,
+run in chunks of at most 450 seeds, about 8 minutes each on 4 CPUs): a lease on a host with kind 10 in charge and the same
+lease on a host with it off are sent the same ticks (in order, repeated, ahead), while time passes, the home falls asleep and
+wakes, the program goes down and comes back, and the host in charge restarts. 21,267 ticks were sent; 4,468 were
+answered 500, and each of those changed nothing and was not settled; every other answer, the lease after it, and what was
+settled were exactly those of the host with kind 10 off.
+
+The full 100,000 random runs and a replay of a host's recorded questions (`core-shadow.jsonl` from a shadow period) are still
+to do before `CHARTER_CORE_PAID` may be set to `on`, and it goes on the Rattle server's host (`charter-rattle-hel1`) before
+any other.
+
+## Publishing the /rattle page
+
+The page (`web/rattle.html`, its rows in `docs/rattle-checks.json`) is built into every door image and served by none until it is
+published: without `CHARTER_RATTLE_PAGE=on` the door answers 404 for `/rattle`, its files and `/v1/rattle-checks`, and nothing links
+to it. Merging or deploying does not publish it.
+
+Publish only with the owner's yes, and only after the spec links resolve on GitHub's `main`:
+
+1. Every link must answer 200. From the merged checkout:
+   ```sh
+   for f in $(jq -r '.[].spec // empty' docs/rattle-checks.json | sort -u); do
+     curl -s -o /dev/null -w "%{http_code} $f\n" "https://github.com/drew-dot-com/charter/blob/main/$f"
+   done
+   ```
+2. Set `CHARTER_RATTLE_PAGE=on` in `door.env`, recreate `charter-door`, and read `/rattle` and `/v1/rattle-checks` on the live door.
+3. Add the link to the nav of `web/index.html`, after Residents: `<a href="/rattle">What Rattle checks</a>`.
+4. Add the line to `web/llms.txt`, first in the list under "## Rattle": `- Charter's own rules: https://charterhome.dev/rattle lists which
+   a Rattle program has checked and which are still TypeScript; the rows are at https://charterhome.dev/v1/rattle-checks.`
+5. Build and deploy the door again for steps 3 and 4.
+
+**Taking it down.** Remove the setting and recreate the door (404 at once), then take the link and the line out again.
+
+## The Rattle host
+
+`charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
+as root with `~/.ssh/charter_host`. **Listed since 2026-12-20 18:37Z at 0.30 USDC an hour** (0.301 to the renter with the door's fee). Host id
+`fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`, URL `https://2-30-148-119.sslip.io`, offer
+`rattle-1`, claim authorizer `0xDAB4C6302940FCfe31b0c6F0Ee19179a4c41B1F9`, paid to the same address as hel1. Its unit
+`charter-host` runs as `charter` and is enabled. The door's `CHARTER_LARGE_HOSTS` names it.
+
+**First paid check, 2026-12-20.** From the charter-mcp test wallet: a Rattle job with a true claim (`proved`), the same
+crate with a false one (refused, Rattle's goal in the log), and a `charter-rattle-home` in which `rattle-crate prove`
+proved a true claim and refused a false one. Three hours at 0.301. The host's claim and settle went through on Base
+(`charter-host x402 claim` by hand, rather than waiting the two idle hours), and the pay address grew by 0.90.
+
+**What is on it.** `install-host.sh` and `install-home.sh` as on hel1, without job DNS: no fetch job runs here, and the
+Python and Rattle jobs have no network. The checkout is `/home/charter/src/charter`. The compiler is in `/srv/rattle`: it
+took 3 h 41 min to build, so never delete it. To rebuild the images, as root in the checkout:
+
+```
+deploy/rattle/build-image.sh /srv/rattle
+docker build --network host -t charter-home jobs/home
+docker build --network host -t charter-rattle-home jobs/rattle-home
+CHARTER_HOME_IMAGE=charter-rattle-home deploy/rattle/check.sh run /srv/rattle/src/rattle/bazel-bin/tests/programs/cat/cat
+deploy/rattle/check.sh prove
+```
+
+**SSH and open ports.** Password login is off (`/etc/ssh/sshd_config.d/00-charter.conf`). Only 22, 80 and 443 listen on the
+public address, and 22000-22099 when a home runs. A Hetzner Cloud Firewall is optional. If one is added, inbound, from any
+IPv4 and IPv6 address: TCP 22, TCP 80, TCP 443, TCP 22000-22099, ICMP. Outbound: no rules, which allows everything.
+
+### Capacity: one home and one job, or two jobs
+
+A home gets `CHARTER_MEMORY_MIB` and `CHARTER_CPU` (16384, 8), every job `CHARTER_JOB_MEMORY_MIB` and `CHARTER_JOB_CPU`
+(4096, 4), and the offer says both. With `CHARTER_MAX_LEASES=2` and `CHARTER_MAX_HOMES=1` the most that can be held is
+20 GiB of the server's 22.9, so nothing counts on swap. Measured there on 2026-12-20, under gVisor, through the real CLI,
+door and host code with a fake payment service:
+
+- Beside a home holding 14.9 GiB with 8 busy processes, Rattle took 7.7 s to build and prove `examples/rattle-two`. No swap
+  was used, and the home kept running.
+- 19 of Rattle's own test programs and one `.rs` crate proved at 4 GiB and 4 CPUs. At 16 GiB the highest peak in any run
+  was 1.9 GiB.
+- A job that fills its 4 GiB, in memory or under `/tmp`, is stopped by its own wrapper and the result says so. The home
+  beside it is not touched.
+
+What two leases mean:
+
+- One home at a time. While it is rented, one job runs beside it and a second one answers `busy`.
+- Two jobs at once leave no slot for a home, though `home.free` then still says 1: it counts homes only.
+- An open that nobody pays holds a slot for 90 seconds. Opens are free, so a stranger can keep the server busy; the door's
+  limits on opens an hour are what bounds it.
+- Sleep stays off (`CHARTER_HOME_SLEEP_MAX=0`): a home due to wake would wait for whoever holds the slot.
+- Disks are 40 GiB. A new home is refused before the kept disks of closed ones could fill the server.
+
+### Price
+
+**0.30 an hour, set by Drew on 2026-12-20.** The server costs about 101.59 USD a month before VAT, 0.139 an hour.
+If one lease runs at a time, rented hours must cover all the others. A job
+beside a home pays its own hour on top:
+
+| Price an hour | Rented hours a day to break even |
+|---|---|
+| 0.20 | 16.7 |
+| 0.30 | 11.1 |
+| 0.40, the most the door allows | 8.4 |
+
+A 10 second proof pays for a whole hour. The door's daily probe pays one hour too, from the door's wallet to our own address.
+
+### Going live
+
+The door goes first. A door without `CHARTER_LARGE_HOSTS` refuses this host's price, and one without this branch does not
+know its images.
+
+1. Drew sets the price and says go. The Rattle branches are merged.
+2. The door, on the box. In `door.env`:
+   `CHARTER_LARGE_HOSTS=fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`. Leave `CHARTER_HOST_DEPOSIT` unset
+   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy with
+   `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door`, then check that hel1 is still
+   in `GET /v1/offers`.
+3. The server: put the merged commit in `/home/charter/src/charter`. As `charter`: `npm ci && npm run build && npm install -g
+   --prefix ~/.local .`. As root: the image commands above, both checks included.
+4. In `/home/charter/.config/charter/env`: set `CHARTER_TICK_PRICE`, and `CHARTER_DOOR_URL=https://charterhome.dev`. Read it back
+   with `set -a; . ~/.config/charter/env; set +a; charter-host offer --print`.
+5. As `charter`, with `XDG_RUNTIME_DIR=/run/user/$(id -u)`: `systemctl --user enable --now charter-host`. **This registers it.** The
+   door probes within 10 minutes and pays one hour at the price. `GET https://charterhome.dev/v1/hosts` must say `listed`. If
+   it says `probing`, read the door's log for the reason.
+6. First paid check, from Drew's own test wallet: a Rattle job with a true claim (`proved`), the same crate with a false one
+   (`failed`), then a home with `image: charter-rattle-home` in which `rattle-crate prove` passes. Three hours at the price.
+   Wait for `x402 settled` in the host's log and see the USDC at the pay address before telling anyone.
+7. Add the host to the checks: `charter-home-watch.timer` with an `ops.env` as on hel1.
+
+At this price one lost answer is enough to hide the host: one refused hour is over `CHARTER_HOST_DAILY_LOSS` (0.05). It comes
+back when its next probe passes. Raising that limit raises it for every host, so leave it.
+
+### Taking it down
+
+1. Out of the offers at once: remove `CHARTER_LARGE_HOSTS` from `door.env` and recreate `charter-door`. Its price is then
+   over the ordinary maximum, so nobody can open on it, while a lease that is running keeps its price and is still paid.
+2. When `leases.json` on the server has nothing running, as `charter`: `systemctl --user disable --now charter-host`, and set
+   `CHARTER_DOOR_URL` back to `https://door-not-set.invalid`.
+3. Stopping the host first is worse: the door shows its last offer for up to 10 minutes, and a renter's home cannot be paid for.
+4. Do not use `charter-door hosts drop` unless it is for good: a dropped host cannot register again under that URL.
+
+Rolling the door back to a build without Rattle has the same effect as step 1. Nothing on hel1 changes in either direction.
 
 ## Still open for Drew
 
