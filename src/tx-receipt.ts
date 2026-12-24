@@ -11,6 +11,8 @@
  * success or as proof nothing was sent.
  */
 export function receiptSucceeded(hash: `0x${string}`, receipt: { transactionHash: `0x${string}`; status: 'success' | 'reverted' }): boolean {
-  if (receipt.transactionHash !== hash) throw new Error(`${hash} replaced by ${receipt.transactionHash}`);
+  // Hashes compare case-insensitively: a checksummed/uppercased spelling of our own hash is still ours.
+  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase())
+    throw new Error(`${hash} replaced by ${receipt.transactionHash} (replacement ${receipt.status})`);
   return receipt.status === 'success';
 }
