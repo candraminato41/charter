@@ -7,7 +7,6 @@ import type {
 } from "@elizaos/core";
 import {
   capEnv,
-  CharterRefusal,
   cheapestHomeOffer,
   checkCaps,
   cliRunner,
@@ -44,6 +43,39 @@ async function refuse(
   return { success: false, text, error: message };
 }
 
+/**
+ * A paid command failed without proving nothing was paid (a timeout can
+ * kill charter-mcp while its payment is in flight). This is not a
+ * refusal: retrying blind could pay twice, so say to check first.
+ */
+async function unknownOutcome(
+  callback: HandlerCallback | undefined,
+  action: string,
+  message: string,
+): Promise<ActionResult> {
+  const text = `Outcome unknown: the paid command did not confirm, and it may already have paid. Check the lease and today's spend before retrying; do not pay again on this signal alone. (${message})`;
+  await callback?.({ text, actions: [action] });
+  return { success: false, text, error: message };
+}
+
+/** True when the paid command's own answer proves no payment happened. */
+function provedUnpaid(message: string): boolean {
+  return /nothing was paid|nothing paid|nothing was charged|was not started|day's cap is reached|over this server's cap/i.test(
+    message,
+  );
+}
+
+async function paidFailure(
+  callback: HandlerCallback | undefined,
+  action: string,
+  e: unknown,
+): Promise<ActionResult> {
+  const message = e instanceof Error ? e.message : String(e);
+  return provedUnpaid(message)
+    ? refuse(callback, action, message)
+    : unknownOutcome(callback, action, message);
+}
+
 async function done(
   callback: HandlerCallback | undefined,
   action: string,
@@ -61,6 +93,19 @@ async function done(
 }
 
 export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
+  // Paid actions run one at a time in this plugin, so two parallel
+  // rent/extend calls cannot both check the same spent-today figure and
+  // then both pay. charter-mcp's locked spend book is the backstop.
+  let paidChain: Promise<void> = Promise.resolve();
+  function serializePaid<T>(fn: () => Promise<T>): Promise<T> {
+    const run = paidChain.then(fn, fn);
+    paidChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   const readOffers: Action = {
     name: "CHARTER_READ_OFFERS",
     similes: ["CHARTER_OFFERS", "LIST_CHARTER_HOMES", "CHECK_CHARTER_PRICES"],
@@ -128,20 +173,34 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
           "CHARTER_SSH_PUBLIC_KEY_FILE must name an SSH public key file ending in .pub; nothing was paid",
         );
       }
-      try {
-        const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
-        const view = (await runner.run(["offers"], env)) as unknown as OffersView;
-        const cheapest = cheapestHomeOffer(view);
-        if (cheapest === null) {
-          return refuse(callback, "CHARTER_RENT_HOME", "no home offer with a free slot right now; nothing was paid");
+      return serializePaid(async () => {
+        try {
+          const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
+          const view = (await runner.run(["offers"], env)) as unknown as OffersView;
+          const cheapest = cheapestHomeOffer(view, true);
+          if (cheapest === null) {
+            return refuse(
+              callback,
+              "CHARTER_RENT_HOME",
+              "no one-hour home offer with a free slot right now; nothing was paid",
+            );
+          }
+          checkCaps(Number(cheapest.usdcPerInterval), Number(view.spentTodayUsdc), caps);
+          let rented: Record<string, unknown>;
+          try {
+            rented = await runner.run(["rent-home", keyFile], {
+              ...env,
+              ...capEnv(caps, cheapest.usdcPerInterval),
+            });
+          } catch (e) {
+            return paidFailure(callback, "CHARTER_RENT_HOME", e);
+          }
+          const text = `Rented a Charter home: lease ${String(rented.leaseId)}, paid ${String(rented.paidUsdc)} USDC, paid through ${String(rented.paidThrough)}${rented.tx ? `, Base tx ${String(rented.tx)}` : ""}. Read the lease for its SSH address.`;
+          return done(callback, "CHARTER_RENT_HOME", text, rented);
+        } catch (e) {
+          return refuse(callback, "CHARTER_RENT_HOME", e instanceof Error ? e.message : String(e));
         }
-        checkCaps(Number(cheapest.usdcPerInterval), Number(view.spentTodayUsdc), caps);
-        const rented = await runner.run(["rent-home", keyFile], env);
-        const text = `Rented a Charter home: lease ${String(rented.leaseId)}, paid ${String(rented.paidUsdc)} USDC, paid through ${String(rented.paidThrough)}${rented.tx ? `, Base tx ${String(rented.tx)}` : ""}. Read the lease for its SSH address.`;
-        return done(callback, "CHARTER_RENT_HOME", text, rented);
-      } catch (e) {
-        return refuse(callback, "CHARTER_RENT_HOME", e instanceof Error ? e.message : String(e));
-      }
+      });
     },
   };
 
@@ -184,13 +243,18 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
       if (typeof leaseId !== "string" || !LEASE_ID_RE.test(leaseId)) {
         return refuse(callback, "CHARTER_EXTEND_HOME", "give the 32 hex character leaseId; nothing was paid");
       }
-      try {
+      return serializePaid(async () => {
         const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
         // charter-mcp checks both caps against the lease's open-time price
         // and its spend book before signing. Current offers only price new rentals.
-        const extended = await runner.run(["extend", leaseId, "1"], env);
+        let extended: Record<string, unknown>;
+        try {
+          extended = await runner.run(["extend", leaseId, "1"], env);
+        } catch (e) {
+          return paidFailure(callback, "CHARTER_EXTEND_HOME", e);
+        }
         if (extended.hoursPaid !== 1) {
-          return refuse(
+          return unknownOutcome(
             callback,
             "CHARTER_EXTEND_HOME",
             `charter-mcp did not confirm one paid hour for lease ${leaseId}`,
@@ -199,10 +263,7 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
         const txs = Array.isArray(extended.txs) ? extended.txs : [];
         const text = `Extended lease ${leaseId} by one hour: paid ${String(extended.paidUsdc)} USDC, paid through ${String(extended.paidThrough)}${txs.length ? `, Base tx ${String(txs[0])}` : ""}.`;
         return done(callback, "CHARTER_EXTEND_HOME", text, extended);
-      } catch (e) {
-        if (e instanceof CharterRefusal) return refuse(callback, "CHARTER_EXTEND_HOME", e.message);
-        return refuse(callback, "CHARTER_EXTEND_HOME", e instanceof Error ? e.message : String(e));
-      }
+      });
     },
   };
 

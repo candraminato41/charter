@@ -157,10 +157,19 @@ export interface OffersView {
   [key: string]: unknown;
 }
 
-/** The cheapest offer that can take a home, or null when none can. */
-export function cheapestHomeOffer(view: OffersView): Offer | null {
+/**
+ * The cheapest offer that can take a home, or null when none can. With
+ * hourlyOnly, only one-hour intervals count: the paid actions buy one
+ * hour, and a shorter interval at the same per-interval price would cost
+ * more per hour than the caps were checked against.
+ */
+export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer | null {
   const homes = view.offers.filter(
-    (o) => o.home !== null && typeof o.home === "object" && (o.home.free ?? 0) > 0,
+    (o) =>
+      o.home !== null &&
+      typeof o.home === "object" &&
+      (o.home.free ?? 0) > 0 &&
+      (!hourlyOnly || o.intervalSeconds === 3600),
   );
   if (homes.length === 0) return null;
   return homes.reduce((best, o) =>
@@ -217,9 +226,12 @@ export function checkCaps(priceUsdc: number, spentTodayUsdc: number, caps: Spend
   }
 }
 
-export function capEnv(caps: SpendCaps): Record<string, string> {
+export function capEnv(caps: SpendCaps, checkedPriceUsdc?: string): Record<string, string> {
   return {
-    CHARTER_MAX_USDC_PER_HOUR: String(caps.perActionUsdc),
+    // For rent, the checked cheapest price is the ceiling handed to
+    // charter-mcp, so the CLI cannot sign a dearer offer than the one
+    // checkCaps approved if prices or slots move between the two calls.
+    CHARTER_MAX_USDC_PER_HOUR: checkedPriceUsdc ?? String(caps.perActionUsdc),
     CHARTER_MAX_USDC_PER_DAY: String(caps.perDayUsdc),
   };
 }

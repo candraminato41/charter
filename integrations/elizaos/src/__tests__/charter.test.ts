@@ -228,7 +228,9 @@ test("rent pays one interval within the caps and hands them to charter-mcp", asy
     calls.map((c) => c.args),
     [["offers"], ["rent-home", CAPS.CHARTER_SSH_PUBLIC_KEY_FILE]],
   );
-  assert.equal(calls[1]?.env.CHARTER_MAX_USDC_PER_HOUR, "0.02");
+  // The ceiling handed to charter-mcp is the checked cheapest price, not
+  // the wider per-action cap, so a dearer offer cannot be signed instead.
+  assert.equal(calls[1]?.env.CHARTER_MAX_USDC_PER_HOUR, "0.012");
   assert.equal(calls[1]?.env.CHARTER_MAX_USDC_PER_DAY, "0.5");
 });
 
@@ -286,4 +288,130 @@ test("on Windows npx runs through npm's CLI script, not the .cmd shim", () => {
     command: "npx",
     prefixArgs: [],
   });
+});
+
+test("rent refuses a non-hour interval instead of treating it as one hour", async () => {
+  const { runner, calls } = fakeRunner({
+    offers: {
+      offers: [
+        {
+          offerId: "host:short",
+          usdcPerInterval: "0.012",
+          intervalSeconds: 60,
+          home: { slots: 6, free: 3 },
+        },
+      ],
+      spentTodayUsdc: "0",
+    },
+  });
+  const result = await action("CHARTER_RENT_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+  );
+  assert.equal(result.success, false);
+  assert.match(result.text ?? "", /no one-hour home offer/);
+  assert.deepEqual(calls.map((c) => c.args[0]), ["offers"], "only the free read ran");
+});
+
+test("a paid command that may have paid is outcome unknown, not a refusal", async () => {
+  const runner: CharterRunner = {
+    async run(args) {
+      if (args[0] === "extend") {
+        throw new Error("charter-mcp extend answered no readable JSON: timed out");
+      }
+      throw new Error(`unexpected command ${args[0]}`);
+    },
+  };
+  const result = await action("CHARTER_EXTEND_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+    undefined,
+    { parameters: { leaseId: LEASE_ID } },
+  );
+  assert.equal(result.success, false);
+  assert.match(result.text ?? "", /^Outcome unknown:/);
+  assert.match(result.text ?? "", /may already have paid/);
+  assert.doesNotMatch(result.text ?? "", /^Refused:/);
+});
+
+test("extend without one confirmed hour is outcome unknown", async () => {
+  const { runner } = fakeRunner({
+    extend: { leaseId: LEASE_ID, hoursPaid: 0, paidUsdc: "0", paidThrough: "2026-12-15T12:00:00Z", txs: [] },
+  });
+  const result = await action("CHARTER_EXTEND_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+    undefined,
+    { parameters: { leaseId: LEASE_ID } },
+  );
+  assert.equal(result.success, false);
+  assert.match(result.text ?? "", /^Outcome unknown:/);
+});
+
+test("a paid command that proves nothing was paid stays a refusal", async () => {
+  const runner: CharterRunner = {
+    async run(args) {
+      if (args[0] === "extend") {
+        throw new Error("one interval costs 0.03 USDC, over this server's cap of 0.02 USDC. Nothing was paid.");
+      }
+      throw new Error(`unexpected command ${args[0]}`);
+    },
+  };
+  const result = await action("CHARTER_EXTEND_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+    undefined,
+    { parameters: { leaseId: LEASE_ID } },
+  );
+  assert.equal(result.success, false);
+  assert.match(result.text ?? "", /^Refused:/);
+});
+
+test("parallel paid actions run one at a time", async () => {
+  const order: string[] = [];
+  const runner: CharterRunner = {
+    async run(args) {
+      order.push(`start:${args[0]}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      order.push(`end:${args[0]}`);
+      if (args[0] === "offers") {
+        return {
+          offers: [
+            {
+              offerId: "host:main",
+              usdcPerInterval: "0.012",
+              intervalSeconds: 3600,
+              home: { slots: 6, free: 3 },
+            },
+          ],
+          spentTodayUsdc: "0",
+        };
+      }
+      return {
+        leaseId: LEASE_ID,
+        paidUsdc: "0.012",
+        paidThrough: "2026-12-15T12:00:00Z",
+        tx: "0xabc",
+      };
+    },
+  };
+  const plugin = createCharterPlugin(runner);
+  const rent = plugin.actions?.find((a) => a.name === "CHARTER_RENT_HOME");
+  assert.ok(rent);
+  const [first, second] = await Promise.all([
+    rent.handler(fakeRuntime(CAPS), message),
+    rent.handler(fakeRuntime(CAPS), message),
+  ]);
+  assert.equal(first.success, true);
+  assert.equal(second.success, true);
+  assert.deepEqual(order, [
+    "start:offers",
+    "end:offers",
+    "start:rent-home",
+    "end:rent-home",
+    "start:offers",
+    "end:offers",
+    "start:rent-home",
+    "end:rent-home",
+  ]);
 });

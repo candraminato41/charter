@@ -89,13 +89,19 @@ Both caps come from the agent's settings and both are required:
 | `CHARTER_MAX_SPEND_PER_DAY_USDC` | the most one UTC day may cost, across restarts |
 
 The check runs inside the action handler, before any paid command: the
-plugin reads the offers (free), compares the price and today's spend
-against the caps, and refuses when either would break. An unset or
-unreadable cap also refuses — a cap the operator did not set is not
-permission to spend. The same caps are handed to charter-mcp as
-`CHARTER_MAX_USDC_PER_HOUR` / `CHARTER_MAX_USDC_PER_DAY`, so the server
-enforces them again at signing time with the exact price (an extend pays
-the lease's open-time price, which can differ from today's offers).
+plugin reads the offers (free), takes the cheapest one-hour home offer,
+compares its price and today's spend against the caps, and refuses when
+either would break. An unset or unreadable cap also refuses — a cap the
+operator did not set is not permission to spend. The caps are handed to
+charter-mcp as `CHARTER_MAX_USDC_PER_HOUR` / `CHARTER_MAX_USDC_PER_DAY`,
+so the server enforces them again at signing time with the exact price
+(an extend pays the lease's open-time price, which can differ from
+today's offers). For rent, the per-hour ceiling handed over is the
+checked cheapest price itself, so charter-mcp cannot sign a dearer offer
+than the one that was checked. Paid actions run one at a time in the
+plugin. If a paid command fails without proving nothing was paid, the
+result says the outcome is unknown and to check the lease and today's
+spend before retrying, rather than reporting a refusal.
 
 ## How to stop paying
 
