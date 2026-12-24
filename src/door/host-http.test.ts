@@ -24,7 +24,7 @@ import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
 import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
-import { CORE_PROGRAM, CORE_DIFFERS_FILE, CoreShadow, type DepositCore, type RangesCore } from './core-shadow.js';
+import { CORE_PROGRAM, CORE_DIFFERS_FILE, CoreShadow, type DepositCore, type RiskCore, type RangesCore } from './core-shadow.js';
 import { depositVerdict, type DepositQuestion } from './deposit-rule.js';
 import { DoorLedger } from './ledger.js';
 import { doorApp } from './server.js';
@@ -122,11 +122,11 @@ async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
   const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-'));
   const offer = offerAt(base);
   type DepositHook = (hostId: string, channelId: string, amount: bigint) => void;
-  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number; core?: CoreShadow; ranges?: RangesCore; deposits?: DepositCore } = {}) =>
+  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number; core?: CoreShadow; ranges?: RangesCore; risks?: RiskCore; deposits?: DepositCore } = {}) =>
     doorPayer({
       key: KEY, channelDir, depositFor: o.depositFor ?? (() => 500_000n), atRisk: o.atRisk ?? (() => 0n),
       ...(o.onDeposit ? { onDeposit: o.onDeposit } : {}), ...(o.onDepositLapsed ? { onDepositLapsed: o.onDepositLapsed } : {}), ...(o.readContract ? { readContract: o.readContract } : {}), ...(o.now ? { now: o.now } : {}), ...(o.core ? { core: o.core } : {}),
-      ...(o.ranges ? { ranges: o.ranges } : {}), ...(o.deposits ? { deposits: o.deposits } : {}),
+      ...(o.ranges ? { ranges: o.ranges } : {}), ...(o.deposits ? { deposits: o.deposits } : {}), ...(o.risks ? { risks: o.risks } : {}),
     });
   const apiFor = (o: { depositFor?: DepositFor; timeoutMs?: number; depositTimeoutMs?: number; payer?: DoorPayer; hostId?: string } = {}) =>
     httpHostApi(o.hostId ? { ...offer, hostId: o.hostId } : offer, {
@@ -1320,7 +1320,8 @@ const UNFIT: Record<string, { program: string; args?: string[] }> = {
   dies: nodeProgram('process.exit(3)'),
   'dies when asked': nodeProgram("process.stdin.once('data', () => process.exit(3))"),
   silent: nodeProgram("process.stdin.on('data', () => {})"),
-  slow: nodeProgram(`const say = process.stdout.write.bind(process.stdout); process.stdout.write = (t) => setTimeout(() => say(t), 1500); ${FAKE_CORE}`),
+  // Far past `answerMs`: a right answer that came while the test itself was busy is read, not called late (CoreClient.put).
+  slow: nodeProgram(`const say = process.stdout.write.bind(process.stdout); process.stdout.write = (t) => setTimeout(() => say(t), 10_000); ${FAKE_CORE}`),
   nonsense: nodeProgram("process.stdin.on('data', () => process.stdout.write('hello\\n'))"),
   endless: nodeProgram("process.stdin.on('data', () => process.stdout.write('x'.repeat(100000)))"),
   'refuses everything': nodeProgram("process.stdin.on('data', (d) => { for (const l of String(d).trim().split('\\n')) process.stdout.write('1 ' + l.split(' ')[1] + ' no too_big\\n') })"),
@@ -1898,6 +1899,53 @@ test('deposit in charge: capital that moves while the program is asked signs not
     await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
     assert.deepEqual([paid, g.vouchers], [[], []]);
     assert.ok(held.some((w) => /capital moved/.test(w)), held.join('; '));
+  } finally {
+    t.done();
+  }
+});
+
+test('capital: in charge a deposit is signed on its yes to both totals only, with kind 3 on or off; in shadow it changes nothing', async () => {
+  const risk = { host: { deposited: 0n, charged: 0n }, standing: [{ deposited: 0n, charged: 0n }], locked: 0n, tier: 0n };
+  const q = { deposit: 300_000n, cap: 1_000_000n, tier: 0n, locked: 0n };
+  const depositFor = Object.assign(() => 300_000n, { ruling: () => ({ question: q, answer: depositVerdict(q), risk }) });
+  const wrong = nodeProgram(FAKE_CORE.replace("' risk ' + risk", "' risk ' + (hosts.length === 2 ? risk + 1n : risk)"));
+  for (const [name, how, mode, deposit, pays] of [
+    ['yes', nodeProgram(FAKE_CORE), 'on', 'on', true], ['yes, kind 3 off', nodeProgram(FAKE_CORE), 'on', 'off', true],
+    ['another total', wrong, 'on', 'on', false], ['another total, kind 3 off', wrong, 'on', 'off', false], ['silent', UNFIT.silent!, 'on', 'off', false],
+    ['another total in shadow', wrong, 'shadow', 'off', true],
+  ] as const) {
+    const g = ledgerGate(() => ({ do: 'settle' }));
+    const t = await setup(g.gate);
+    const core = chargeCore({ ...how, inCharge: false, capital: mode, deposit, answerMs: 2000, waitMs: name === 'silent' ? 100 : 2000 });
+    try {
+      const deposits: bigint[] = [];
+      const api = t.apiFor({ payer: t.payerFor({ depositFor, risks: core.risks!, ...(core.deposits ? { deposits: core.deposits } : {}), onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+      const leaseId = await opened(api);
+      if (pays) assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1, name);
+      else {
+        await assert.rejects(api.tick(leaseId, 0), NotCheckedError, name);
+        assert.deepEqual(g.vouchers, [], `${name}: nothing was sent`);
+        assert.equal(api.spent(), 0n, name);
+        assert.equal(blockedOf(core), 1, name);
+      }
+      assert.deepEqual(deposits, pays ? [300_000n] : [], name);
+    } finally {
+      await core.stop();
+      t.done();
+    }
+  }
+});
+
+test('capital in charge: a deposit whose ruling has no capital question is not signed', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const held: string[] = [];
+  const risks: RiskCore = { inCharge: true, ask: () => undefined, held: (why) => void held.push(why), decide: async () => true };
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), risks }) });
+    await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.deepEqual(g.vouchers, []);
+    assert.ok(held.some((w) => /no capital at risk/.test(w)), held.join('; '));
   } finally {
     t.done();
   }

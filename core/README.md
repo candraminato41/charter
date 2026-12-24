@@ -1,15 +1,16 @@
 # charter-core
 
-Answers several kinds of question; today ten: what the door may sign for one tick (kind 1), whether one more voucher
+Answers several kinds of question; today thirteen: what the door may sign for one tick (kind 1), whether one more voucher
 keeps a tick at one price over all of a host's channels (kind 2), how much the door deposits into a host's channel
 (kind 3), whether a deposit lost to a timeout stays inside the day's cap (kind 4), and for the grant fund whether a grant's
 spend today stays inside its day cap (kind 5) and whether its balance covers a new grant (kind 6), and for the allowance
 biller how much it pulls from a person's spend permission (kind 7), and for the door what one referral payout may send
-(kind 8) and how much the daily sweep sends (kind 9), and for a host the paid time after a paid tick (kind 10). A small [Rattle](https://github.com/anthropics/rattle)
+(kind 8) and how much the daily sweep sends (kind 9), for a host the paid time after a paid tick (kind 10), for the door what it has at risk with its hosts (kind 11), and for the
+allowance biller what it sends back when an allowance ends (kind 12), and for the door the paid time a payer is shown (kind 13). A small [Rattle](https://github.com/anthropics/rattle)
 program: a service writes a question on a line, and it writes the answer on a line. The first number of a line is its kind,
 and a kind it has no rule for is answered `1 0 no unreadable`, as is any line it cannot read or over 512 bytes.
-Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind: the door asks kinds 1 to 4, 8 and 9, the
-grant fund runs its own copy and asks kinds 5 and 6, the allowance biller its own and asks kind 7, and a host its own and asks
+Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind: the door asks kinds 1 to 4, 8, 9, 11 and 13, the
+grant fund runs its own copy and asks kinds 5 and 6, the allowance biller its own and asks kinds 7 and 12, and a host its own and asks
 kind 10 (`src/core/service.ts`).
 
 ```
@@ -40,6 +41,10 @@ $ printf '9 21 40000000 15000000 3000000\n9 22 15000000 15000000 0\n' | core/bin
 $ printf '10 23 1000 3600000 12\n10 24 1000 3600000 0\n' | core/bin/charter-core
 10 23 until 43201000
 10 24 no rate
+$ printf '11 25 0 500000 13000 5000 9000\n12 26 161000 1 0\n12 27 161000 1 1\n' | core/bin/charter-core
+11 25 risk 487000
+12 26 refund 161000
+12 27 no sent
 ```
 
 The numbers of kind 1 are: kind, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
@@ -68,14 +73,24 @@ what referrers are owed, which stays in the wallet too. It answers `send <amount
 `no nothing` (the balance is at or under them) or `no too_big` (the two together past 64 bits). The numbers of kind 10 are:
 kind, id, the lease's paid time so far (or the time of its first tick), the interval in milliseconds, and the hours one paid
 hour lasts at the rate in force (1 awake, 12 asleep). It answers `until <paid time>` (the paid time plus the interval times
-the rate), `no rate` (the rate is 0) or `no too_big` (the product or the sum past 64 bits). It runs on x86-64 Linux with AVX2
+the rate), `no rate` (the rate is 0) or `no too_big` (the product or the sum past 64 bits). The numbers of kind 11 are:
+kind, id, the total of the hosts counted before, and for each host counted now what the door has deposited with it and not
+withdrawn, and what it has charged. It answers `risk <total>`, where a host that has charged more counts as 0, or `no too_big`.
+The numbers of kind 12 are: kind, id, the credit the biller holds, 1 when the permission is closed, and 0 when no refund is
+out whose outcome is not known. It answers `refund <credit>`, `no open`, `no sent` or `no nothing` (no credit). The numbers of kind 13 are:
+kind, id, when the door opened the lease, the interval in milliseconds, the ticks the door has paid the host on it, how long the home
+slept before the sleep being counted, when that sleep began, its first wake, the period of its schedule and the awake part of it (0 for
+each that there is none of), the time now, 1 when the home is shown asleep, and the paid time the host names (0 for none). It answers
+`show <time>` or `no too_big` (a product or a sum past 64 bits). The time is the later of the host's and the door's: the opening, plus the
+interval times the ticks, plus eleven twelfths of the time asleep, and when the home is shown asleep what is left of that lasts twelve
+times as long. It runs on x86-64 Linux with AVX2
 only.
 
 | Path | What it is |
 |---|---|
 | `src/main.rt` | The program and its contracts: it reads a line, and its kind says which rule answers |
-| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3, `timeout.rt` kind 4, `grant.rt` kinds 5 and 6, `pull.rt` kind 7, `payout.rt` kind 8, `sweep.rt` kind 9, `paid.rt` kind 10 |
-| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's, `specs/Timeout.antt` kind 4's, `specs/Grant.antt` kinds 5 and 6, `specs/Pull.antt` kind 7, `specs/Payout.antt` kind 8, `specs/Sweep.antt` kind 9, `specs/Paid.antt` kind 10. |
+| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3, `timeout.rt` kind 4, `grant.rt` kinds 5 and 6, `pull.rt` kind 7, `payout.rt` kind 8, `sweep.rt` kind 9, `paid.rt` kind 10, `risk.rt` kind 11, `refund.rt` kind 12, `floor.rt` kind 13 |
+| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's, `specs/Timeout.antt` kind 4's, `specs/Grant.antt` kinds 5 and 6, `specs/Pull.antt` kind 7, `specs/Payout.antt` kind 8, `specs/Sweep.antt` kind 9, `specs/Paid.antt` kind 10, `specs/Risk.antt` kind 11, `specs/Refund.antt` kind 12, `specs/Floor.antt` kind 13. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
 | `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |
@@ -95,7 +110,11 @@ the numbers it is sent, every payout it answers is more than 0, at least the lea
 cap has left, and with what the wallet must keep at most the balance (kind 8); and given the numbers it is sent, every sweep
 it answers is more than 0 and, with the float and what is owed, exactly the balance (kind 9); and given the numbers it is
 sent, it answers `until` only when the rate is more than 0, and then with exactly the paid time plus the interval times the
-rate (kind 10).
+rate (kind 10); and given the numbers it is sent, every total it answers is exactly the total before and, for each host, its
+deposits less its charges or 0 (kind 11); and given the numbers it is sent, it answers `refund` only when the permission is
+closed and no refund is out, and then with exactly the credit, more than 0 (kind 12); and given the numbers it is sent,
+every paid time it answers is at least the opening plus one interval for each tick and eleven twelfths of the time asleep, with what
+is left stretched twelve times while the home is shown asleep, and at least what the host named (kind 13).
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
 memory and to exit; that the door sends true numbers, or obeys; that the door's book of which tick owns each part
@@ -113,7 +132,8 @@ Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-
 
 `src/door/tick-voucher.ts` (kind 1), `src/door/tick-range-rule.ts` (kind 2), `src/door/deposit-rule.ts` (kinds 3 and 4) and
 `src/fund/grant-rule.ts` (kinds 5 and 6), `src/allow/pull-rule.ts` (kind 7), `src/door/payout-rule.ts` (kind 8), `sweepAmount` in `src/door/sweep.ts` (kind 9) and
-`paidThroughAfter` in `src/lease.ts` with `src/host/paid-rule.ts` (kind 10) hold the same rules: change both sides. The program is proved on the Rattle server, in a minute or two:
+`paidThroughAfter` in `src/lease.ts` with `src/host/paid-rule.ts` (kind 10), `src/door/risk-rule.ts` (kind 11) and
+`src/allow/refund-rule.ts` (kind 12) and `src/door/floor-rule.ts` (kind 13) hold the same rules: change both sides. The program is proved on the Rattle server, in a minute or two:
 
 ```sh
 tar cf - --exclude bin core | ssh root@<server> 'rm -rf /root/charter-core/core && mkdir -p /root/charter-core && tar xf - -C /root/charter-core && /root/charter-core/core/build.sh'

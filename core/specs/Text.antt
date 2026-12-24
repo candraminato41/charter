@@ -11,14 +11,17 @@ from Rattle.job.specs.Pull use decide_pull
 from Rattle.job.specs.Payout use decide_payout
 from Rattle.job.specs.Sweep use decide_sweep
 from Rattle.job.specs.Paid use decide_paid
+from Rattle.job.specs.Risk use decide_risk
+from Rattle.job.specs.Refund use decide_refund
+from Rattle.job.specs.Floor use asleep_for, decide_floor
 from Rattle.job.specs.Tick use decide
 from Rattle.job.types use
-    AllKept, Amount, Ask, Big, Charged, Credited, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds,
-    InCap, Late, LostBig, Many, NoRate, Order, OverCap, Paid, PastCap, Pay, Price, Pull, PullBig, Pulled, Ranged, Short, Sign, Sweep,
-    SweepBig, Swept, Take, Timed, TooBig, UnderMin, Until, UntilBig, Verdict
+    AllKept, AlreadySent, Amount, Ask, Big, Charged, Credited, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds,
+    InCap, Late, LostBig, Many, NoCredit, NoRate, Order, OverCap, Paid, PastCap, Pay, Price, Pull, PullBig, Pulled, Ranged,
+    Refund, Refunded, Risk, RiskBig, Risked, Short, Show, ShowBig, Shown, Sign, StillOpen, Sweep, SweepBig, Swept, Take, Timed, TooBig, UnderMin, Until, UntilBig, Verdict
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
-    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
 from native.List use get_or
 from text.TextBytes use bytes
 
@@ -274,6 +277,66 @@ reply_paid (Some numbers) =
         ∷ credited_text (decide_paid (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
       unread
 
+-- ---- Kind 11: `11 <id> <before> <deposited1> <charged1> ... <depositedN> <chargedN>`
+
+abbrev pub risked_text : Risked → List ℕ
+risked_text (Risk total) = bytes "risk " ++ of_natural total
+risked_text RiskBig = bytes "no too_big"
+
+abbrev pub is_risk : List ℕ → Bool
+is_risk numbers = leb 3 (length numbers) && eqb (field numbers 0) 11 && eqb ((length numbers - 3) % 2) 0
+
+abbrev pub reply_risk : Option (List ℕ) → List ℕ
+reply_risk None = unread
+reply_risk (Some numbers) =
+    cond (is_risk numbers)
+      (bytes "11 " ++ of_natural (field numbers 1) ++ 32
+        ∷ risked_text (decide_risk (field numbers 2) (drop 3 numbers)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 12: `12 <id> <credit> <closed> <sent>`
+
+abbrev pub refunded_text : Refunded → List ℕ
+refunded_text (Refund amount) = bytes "refund " ++ of_natural amount
+refunded_text StillOpen = bytes "no open"
+refunded_text AlreadySent = bytes "no sent"
+refunded_text NoCredit = bytes "no nothing"
+
+abbrev pub is_refund : List ℕ → Bool
+is_refund numbers = eqb (length numbers) 5 && eqb (field numbers 0) 12
+
+abbrev pub reply_refund : Option (List ℕ) → List ℕ
+reply_refund None = unread
+reply_refund (Some numbers) =
+    cond (is_refund numbers)
+      (bytes "12 " ++ of_natural (field numbers 1) ++ 32
+        ∷ refunded_text (decide_refund (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
+
+abbrev pub shown_text : Shown → List ℕ
+shown_text (Show until) = bytes "show " ++ of_natural until
+shown_text ShowBig = bytes "no too_big"
+
+abbrev pub is_floor : List ℕ → Bool
+is_floor numbers = eqb (length numbers) 13 && eqb (field numbers 0) 13
+
+-- The rule, asked with the line's own numbers.
+abbrev pub floor_of : List ℕ → Shown
+floor_of numbers =
+    decide_floor (field numbers 2) (field numbers 3) (field numbers 4)
+      (asleep_for (field numbers 5) (field numbers 6) (field numbers 7) (field numbers 8) (field numbers 9) (field numbers 10))
+      (field numbers 10) (field numbers 11) (field numbers 12)
+
+abbrev pub reply_floor : Option (List ℕ) → List ℕ
+reply_floor None = unread
+reply_floor (Some numbers) =
+    cond (is_floor numbers)
+      (bytes "13 " ++ of_natural (field numbers 1) ++ 32
+        ∷ shown_text (floor_of numbers) ++ [ 10 ])
+      unread
+
 -- ---- Which kind of question a line is
 
 -- Its first number, which ends at the first space. A line with no space has none.
@@ -291,8 +354,9 @@ kind_of line = kind_from None line
 -- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt), kind 3 a
 -- deposit (specs/Deposit.antt), kind 4 a deposit lost to a timeout (specs/Timeout.antt), kinds 5 and 6 the grant fund's
 -- day cap and commitment (specs/Grant.antt), kind 7 the allowance biller's pull (specs/Pull.antt), kind 8 a referral
--- payout (specs/Payout.antt), kind 9 the daily sweep (specs/Sweep.antt), kind 10 a host's paid time (specs/Paid.antt); any
--- other kind is unreadable.
+-- payout (specs/Payout.antt), kind 9 the daily sweep (specs/Sweep.antt), kind 10 a host's paid time (specs/Paid.antt),
+-- kind 11 the door's capital at risk (specs/Risk.antt), kind 12 the refund of an ended allowance (specs/Refund.antt),
+-- kind 13 the paid time a payer is shown (specs/Floor.antt); any other kind is unreadable.
 abbrev pub dispatch : List ℕ → List ℕ
 dispatch line = elim (kind_of line) [
   | None ↦ unread
@@ -306,7 +370,10 @@ dispatch line = elim (kind_of line) [
                   (cond (eqb kind 7) (reply_pull (numbers line))
                     (cond (eqb kind 8) (reply_payout (numbers line))
                       (cond (eqb kind 9) (reply_sweep (numbers line))
-                        (cond (eqb kind 10) (reply_paid (numbers line)) unread)))))))))
+                        (cond (eqb kind 10) (reply_paid (numbers line))
+                          (cond (eqb kind 11) (reply_risk (numbers line))
+                            (cond (eqb kind 12) (reply_refund (numbers line))
+                              (cond (eqb kind 13) (reply_floor (numbers line)) unread))))))))))))
 ]
 
 -- A line without its line feed.

@@ -16,7 +16,8 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
-import type { CoreShadow, DepositCore, RangesCore } from './core-shadow.js';
+import type { CoreShadow, DepositCore, RangesCore, RiskCore } from './core-shadow.js';
+import type { RiskQuestion } from './risk-rule.js';
 import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion } from './deposit-rule.js';
 import { rangeAnswerText, type RangeQuestion } from './tick-range-rule.js';
 import { TickRanges, type RangeCheck, type TickId, type TickVoucher } from './tick-ranges.js';
@@ -46,6 +47,8 @@ const HOST_ID = /^[0-9a-f]{64}$/;
 export interface DepositRuling {
   question: DepositQuestion;
   answer: DepositAnswer;
+  /** Kind 11's question about the two totals in `question` (src/door/risk-rule.ts). */
+  risk?: RiskQuestion;
 }
 
 /**
@@ -415,9 +418,16 @@ export function doorPayer(o: {
    * same, and charter-core is told each deposit decision. True: a deposit is signed only on its yes to the door's own `give`.
    */
   deposits?: DepositCore;
+  /**
+   * CHARTER_CORE_CAPITAL. Unset: the totals a deposit is weighed by are the door's own sums. `inCharge` false: the same, and
+   * charter-core is told them. True: a deposit is signed only on its yes to both totals, before kind 3 is asked about them.
+   */
+  risks?: RiskCore;
 }): DoorPayer {
   const account = privateKeyToAccount(o.key);
   const now = o.now ?? Date.now;
+  /** Kind 3 or 11 in charge: a deposit takes its turn, and is signed only on charter-core's yes. */
+  const depositsCharged = o.deposits?.inCharge === true || o.risks?.inCharge === true;
   const signer: ClientEvmSigner = {
     address: account.address,
     signTypedData: (m) => account.signTypedData(m as unknown as Parameters<typeof account.signTypedData>[0]),
@@ -672,7 +682,7 @@ export function doorPayer(o: {
           console.error(`charter-door: a voucher was not checked, so not signed: ${why}`);
           // One CoreShadow answers every kind: told once, it counts once.
           if (o.core?.held) o.core.held(why);
-          else (o.ranges ?? o.deposits)?.held(why);
+          else (o.ranges ?? o.deposits ?? o.risks)?.held(why);
         };
         /**
          * The tick's ranges refuse a voucher: the tick has had its price. In charge, `many` and `order` are the door's own
@@ -754,8 +764,16 @@ export function doorPayer(o: {
           if (ruled && !gone()) {
             call.onChecking?.(tick, true);
             try {
-              asked = true;
-              yes = await o.deposits!.decide(offer.hostId, ruled.question, ruled.answer);
+              // Kind 11 first: kind 3 is asked only about totals that it has given too.
+              yes = true;
+              if (o.risks?.inCharge) {
+                asked = ruled.risk !== undefined;
+                yes = ruled.risk !== undefined && (await o.risks.decide(offer.hostId, ruled.risk));
+              }
+              if (yes && o.deposits?.inCharge) {
+                asked = !gone();
+                yes = asked && (await o.deposits.decide(offer.hostId, ruled.question, ruled.answer));
+              }
             } finally {
               call.onChecking?.(tick, false, yes);
             }
@@ -768,6 +786,7 @@ export function doorPayer(o: {
           // A no from `decide` is told to the state file there; the rest here.
           if (!ruled) held(new Error('a deposit with no question to check it by'));
           else if (yes && !still) held(new Error(`a deposit of ${depositAnswerText(ruled.answer)}: the door's capital moved while charter-core was asked`));
+          else if (o.risks?.inCharge && !ruled.risk) held(new Error('a deposit with no capital at risk to check it by'));
           else if (!asked || yes) held(new Error(`a deposit of ${depositAnswerText(ruled.answer)}: the call ran out of time`));
           throw new NotCheckedError();
         };
@@ -808,16 +827,17 @@ export function doorPayer(o: {
               throw new DepositPendingError(offer.hostId);
             }
             // In charge, the question is built only once this deposit's turn has come.
-            if (o.deposits?.inCharge) await takeTurn();
-            const ruled = o.deposits ? o.depositFor.ruling?.(offer.hostId) : undefined;
+            if (depositsCharged) await takeTurn();
+            const ruled = o.deposits || o.risks ? o.depositFor.ruling?.(offer.hostId) : undefined;
             const d = ruled ? ('give' in ruled.answer ? ruled.answer.give : 'over_cap') : o.depositFor(offer.hostId);
-            if (ruled && !o.deposits!.inCharge) o.deposits!.ask(offer.hostId, ruled.question, ruled.answer);
+            if (ruled && o.deposits && !o.deposits.inCharge) o.deposits.ask(offer.hostId, ruled.question, ruled.answer);
+            if (ruled?.risk && o.risks && !o.risks.inCharge) o.risks.ask(offer.hostId, ruled.risk);
             // Never raised to the minimum: the door deposits no more than depositFor allows.
             if (d === 'over_cap' || d < BigInt(minimumDepositAmount)) {
               refused.capped = true;
               throw new CapitalCapError(offer.hostId);
             }
-            if (o.deposits?.inCharge) await depositChecked(ruled);
+            if (depositsCharged) await depositChecked(ruled);
             return d;
           },
         });
@@ -905,7 +925,7 @@ export function doorPayer(o: {
           const out = sent as { channelId: string; max: bigint } | undefined;
           if (refused.notChecked) {
             // Not when a voucher went out before the check: that one is booked. With nothing in charge, as it always was.
-            if (!out || !(inCharge || o.ranges?.inCharge || o.deposits?.inCharge)) throw new NotCheckedError();
+            if (!out || !(inCharge || o.ranges?.inCharge || depositsCharged)) throw new NotCheckedError();
             noteUnanswered(dir, out.channelId, out.max);
             throw new SentUncheckedError();
           }

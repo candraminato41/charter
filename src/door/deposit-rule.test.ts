@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CORE_PROGRAM } from '../core/client.js';
 import { capitalAtRisk, CapitalBook } from './capital.js';
-import { CoreShadow, type DepositCore, type TimeoutCore } from './core-shadow.js';
+import { CoreShadow, type DepositCore, type RiskCore, type TimeoutCore } from './core-shadow.js';
 import { capitalAllocator, HostRegistry } from './hosts.js';
 import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
 import { depositAnswerText, depositFields, depositVerdict, timeoutOk, type DepositQuestion } from './deposit-rule.js';
@@ -134,7 +134,7 @@ const STEPS = 60;
  * charge only its yes deposits. Checks the rule at every deposit, and gives what each run came to.
  * CHARTER_DEPOSIT_SEEDS=1-2000 (or one seed) runs those instead.
  */
-async function depositRuns(deposits?: DepositCore): Promise<string[]> {
+async function depositRuns(deposits?: DepositCore, risks?: RiskCore): Promise<string[]> {
   const story: string[] = [];
   const [from, to] = (process.env.CHARTER_DEPOSIT_SEEDS ?? `1-${RUNS}`).split('-').map(Number) as [number, number?];
   for (let seed = from; seed <= (to ?? from); seed++) {
@@ -185,7 +185,7 @@ async function depositRuns(deposits?: DepositCore): Promise<string[]> {
         }
         const { question: q, answer } = ruled;
         assert.equal(d, 'give' in answer ? answer.give : 'over_cap', `seed ${seed}: depositFor and its ruling are one`);
-        const yes = 'give' in answer && (deposits ? await deposits.decide(id, q, answer) : true);
+        const yes = 'give' in answer && (risks ? await risks.decide(id, ruled.risk!) : true) && (deposits ? await deposits.decide(id, q, answer) : true);
         if ('give' in answer) {
           // The rule, checked against the door's own records rather than the question it was sent.
           const standing = reg.all().filter((h) => (h.probes.passed > 0) === (reg.get(id)!.probes.passed > 0));
@@ -210,7 +210,7 @@ test('deposit runs: every deposit the door makes is inside its standing\'s cap, 
   for (const k of ['give', 'no host', 'no cap']) assert.ok(all.split(k).length > 20, `${k}: ${all.split(k).length - 1}`);
 });
 
-const inCharge = (o: { program: string; args?: string[] }) => {
+const inCharge = (o: { program: string; args?: string[]; capital?: 'on' }) => {
   const dir = mkdtempSync(join(tmpdir(), 'deposit-core-'));
   return new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), deposit: 'on', answerMs: 10_000, waitMs: 10_000, log: () => undefined, ...o });
 };
@@ -239,6 +239,21 @@ test('deposit runs, the real charter-core in charge: the same deposits as the do
     await core.stop();
   }
 });
+
+for (const [name, skip, how] of [['the fake', false, nodeProgram(FAKE_CORE)], ['the real charter-core', coreRunsHere(), { program: CORE_PROGRAM }]] as const) {
+  test(`deposit runs with kinds 3 and 11 in charge, ${name}: the same deposits as the door alone, every answer the same`, { skip, timeout: 600_000 }, async () => {
+    const core = inCharge({ ...how, capital: 'on' } as Parameters<typeof inCharge>[0]);
+    try {
+      const without = await doorAlone();
+      assert.deepEqual(await depositRuns(core.deposits, core.risks), without);
+      assert.ok(core.counts.asked > 300, String(core.counts.asked));
+      assert.deepEqual({ ...core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0, lost: 0 });
+      console.log(`${name}, deposit and capital on: ${without.length} runs, ${core.counts.asked} questions, all as the door alone`);
+    } finally {
+      await core.stop();
+    }
+  });
+}
 
 // ---- Kind 4: deposits lost to timeouts stay inside the day's cap
 

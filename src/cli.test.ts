@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { DEFAULT_DOOR, formatUsdc, idleWaitMs, runCli, sshLine, type CliDeps } from './cli.js';
+import { hasSshd, startSshd } from './test-sshd.js';
 import type { Answer, DoorClient } from './fund/door-client.js';
 
 const KEY_HEX = '59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
@@ -871,6 +872,64 @@ test('status says a static address serves files, not port 8080', async () => {
   assert.ok(r.out.includes(`${HOME_ACCESS.http.url} (serves the files in ~/charter-public)`), r.out.join('\n'));
   const json = JSON.parse((await publishCli(['status', LEASE, '--json'], door)).out[0]!);
   assert.equal(json.access.http.static, true);
+});
+
+test('exec, put and get use the lease\'s home over ssh, with no payment key, and exec exits as the command did', { skip: hasSshd() ? false : 'no sshd on this machine' }, async () => {
+  const sshd = await startSshd();
+  try {
+    const user = mkdtempSync(join(tmpdir(), 'cli-home-'));
+    const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: HOME_ACCESS });
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(argv, {}, { out: (l) => out.push(l), err: (l) => err.push(l), client: async () => door.client, home: { dir: join(user, '.charter'), userHome: user, spawn: sshd.spawn } });
+      return { code, out: out.join('\n'), err: err.join('\n') };
+    };
+    const id = ['--identity', sshd.key];
+    writeFileSync(join(user, 'a.sh'), 'echo hi; echo oh >&2; exit 5');
+    const there = join(sshd.root, 'a.sh');
+    const put = await run('put', LEASE, join(user, 'a.sh'), there, ...id);
+    assert.deepEqual([put.code, put.out], [0, `28 bytes to ${there}`]);
+    assert.match(put.err, /First connection/);
+    assert.deepEqual(await run('exec', LEASE, `sh ${there}`, ...id), { code: 5, out: 'hi', err: 'oh' });
+    assert.equal((await run('exec', LEASE, 'sleep 9', '--timeout', '1', ...id)).code, 124);
+    assert.equal(JSON.parse((await run('exec', LEASE, 'printf x', '--json', ...id)).out).stdout, 'x');
+    const bg = await run('exec', LEASE, 'echo bg', '--background', ...id);
+    let job = await run('exec', LEASE, '--job', bg.out, ...id);
+    for (let i = 0; i < 60 && /still running/.test(job.err); i++) {
+      await new Promise((f) => setTimeout(f, 250));
+      job = await run('exec', LEASE, '--job', bg.out, ...id);
+    }
+    assert.deepEqual(job, { code: 0, out: 'bg', err: '' });
+    assert.equal((await run('get', LEASE, there, join(user, 'b.sh'), ...id)).code, 0);
+    assert.equal(readFileSync(join(user, 'b.sh'), 'utf8'), readFileSync(there, 'utf8'));
+    const refused = await run('get', LEASE, there, join(user, 'b.sh'), ...id);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /exists already/);
+    for (const argv of [['exec', LEASE], ['exec', LEASE, 'ls', '-la'], ['exec', LEASE, 'x', '--timeout', '1', '--background'], ['put', LEASE, 'a'], ['get', LEASE, 'a']]) assert.equal((await run(...argv)).code, 2, argv.join(' '));
+  } finally {
+    sshd.stop();
+  }
+});
+
+test('exec says why a home cannot be used, in this command\'s words', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: HOME_ACCESS });
+  const get = door.client.get;
+  let over: object = {};
+  door.client.get = async (path) => {
+    const a = await get(path);
+    return { ...a, body: { ...a.body, lease: { ...a.body.lease, ...over } } };
+  };
+  for (const [o, why] of [
+    [{ sleep: { phase: 'asleep', hoursPerPaidHour: 12, wakeAt: Date.UTC(2027, 0, 1) } }, /asleep until 2027-01-01.*charter wake/],
+    [{ state: 'closed' }, /charter rent --home with the same SSH keys/],
+    [{ access: { ssh: { ...HOME_ACCESS.ssh, host: '-oProxyCommand=x' } } }, /no usable ssh address/],
+  ] as const) {
+    over = o;
+    const r = await cli(['exec', LEASE, 'true'], {}, door);
+    assert.equal(r.code, 1);
+    assert.match(r.err, why);
+  }
 });
 
 /** A door that answers sleep and wake with `answer`. */

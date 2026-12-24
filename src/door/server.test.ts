@@ -155,7 +155,8 @@ test('open, tick and status return the host state, and the ledger counts both si
 
     const tick = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
     assert.equal(tick.status, 200);
-    assert.deepEqual(await tick.json(), { paidIntervals: 1, paidThrough: 31_000, duplicate: false });
+    // The door opened it at 1_000_000 and one tick buys 30 s: the host's earlier time (31_000) is not shown.
+    assert.deepEqual(await tick.json(), { paidIntervals: 1, paidThrough: 1_030_000, duplicate: false });
     assert.deepEqual(d.settled, [{ leaseId: LEASE, price: 5000n }]);
     assert.ok(host.calls.includes('tick:0'));
 
@@ -2248,7 +2249,7 @@ test('rent: one call opens the lease and pays tick 0; the ledger counts the open
     const body = (await r.json()) as Record<string, unknown>;
     assert.equal(body.leaseId, LEASE);
     assert.equal(body.paidIntervals, 1);
-    assert.equal(body.paidThrough, 31_000);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, not the earlier time the host names');
     assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
     assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
     assert.deepEqual(host.calls, ['open', 'tick:0'], 'no status read: a lease just opened cannot have finished');
@@ -2292,7 +2293,7 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     assert.equal(body.leaseId, LEASE, "the door's leaseId, not the host's");
     assert.equal(body.state, 'running', "the door's state, not the host's closed");
     assert.equal(body.paidIntervals, 1);
-    assert.equal(body.paidThrough, 31_000);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, not the earlier time the host names');
     assert.equal(body.duplicate, false);
     assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
     assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
@@ -2300,7 +2301,7 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     // The tick route answers the host body too: the same shaping keeps it to the tick fields.
     const t = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
     assert.equal(t.status, 200);
-    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 31_000, duplicate: false });
+    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 1_060_000, duplicate: false });
   } finally {
     d.close();
   }
@@ -2316,7 +2317,7 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     assert.equal(body.leaseId, LEASE);
     assert.equal(body.state, 'running');
     assert.equal(body.paidIntervals, undefined);
-    assert.equal(body.paidThrough, undefined);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, in place of a time that is no number');
     assert.equal(body.duplicate, false);
   } finally {
     d2.close();
@@ -2771,6 +2772,7 @@ test('a home re-open goes to the host that holds the home; home_host_gone while 
     const again = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
     assert.equal(again.status, 200);
     assert.equal(m.built.at(-1)!.hostId, H2);
+    d.clock.t += 61_000;
     const named = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY_A] } });
     assert.equal(named.status, 200);
     assert.equal(m.built.at(-1)!.hostId, H2, 'naming an offer on another host does not move a home off its disk');
@@ -2796,6 +2798,7 @@ test('a home re-open goes to the host that holds the home; home_host_gone while 
     const fresh = await d.post('/v1/rent', { offerId: OFFER_ID, home: { sshKeys: [KEY_A] } });
     assert.equal(fresh.status, 200);
     assert.equal(m.built.at(-1)!.hostId, OFFER.hostId);
+    d.clock.t += 61_000;
     assert.equal(registry.homeHost(homeId), OFFER.hostId, 're-pinned to the host it opened on');
     const back = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
     assert.equal(back.status, 200);

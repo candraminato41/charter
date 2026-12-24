@@ -2,9 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.job.crate.given use
-    kind_of-given, numbers-given, rules-ranges-in_order-given, rules-ranges-left_of-given, scan-given, serve-given,
-    take_in-given, write_all-given
-from Rattle.job.specs use AllAnswered, Owes, Prompt, SameInput, answers, held_after, left, ordered, ordered_after
+    kind_of-given, numbers-given, rules-ranges-in_order-given, rules-ranges-left_of-given,
+    rules-risk-total_of-given, scan-given, serve-given, take_in-given, write_all-given
+from Rattle.job.specs use AllAnswered, Owes, Prompt, SameInput, answers, at_risk, held_after, left, ordered, ordered_after
 from Rattle.job.specs.Text use Seen, kind_from, see_all
 from Rattle.std.specs.System.Io use bytes_in
 from RattleGenerated.Prelude use List, None, [], length, take, ℕ, ◌+◌, ◌++◌, ◌≡◌
@@ -28,6 +28,12 @@ rules-ranges-in_order = record {
 abbrev pub rules-ranges-left_of {𝓁} : rules-ranges-left_of-given {𝓁, _}
 rules-ranges-left_of = record {
   loop-rest = λ now. now.sum + left now.floor now.voucher now.rest.now ≡ left now.floor now.voucher now.args.mine.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub rules-risk-total_of {𝓁} : rules-risk-total_of-given {𝓁, _}
+rules-risk-total_of = record {
+  loop-rest = λ now. now.sum + at_risk now.rest.now ≡ now.args.before + at_risk now.args.pairs.now;
   loop-rest-measure = λ now. length now.rest;
 }
 

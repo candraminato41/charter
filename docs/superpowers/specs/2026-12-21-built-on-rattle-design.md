@@ -46,7 +46,9 @@ Decided earlier and not reopened: all in on Rattle (2026-12-20); the wording rul
 - Rattle is a research preview, published 2026-12-17, not maintained, x86-64 Linux with AVX2 only. Its authors say not to
   deploy it or to verify untrusted code with it. Charter pins one compiler commit (`core/bin/built.json`) and in practice
   owns that compiler: an upstream change is taken on purpose, never by accident.
-- Its standard library has no HTTP, TLS, JSON, Keccak or secp256k1. Charter writes them.
+- Its standard library has no HTTP, TLS, JSON, Keccak or secp256k1. Charter writes them, but for TLS, which stays with Caddy.
+- It can't start a process. The host's disk tools (`losetup`, `mkfs.ext4`) run in containers started over Docker's socket
+  instead, tested 2026-12-23, so no helper outside Rattle is needed.
 - Proving needs the Rattle server (`charter-rattle-hel1`). Builds happen there; binaries are committed with what they were
   built from, and a test fails when source changed and the binary did not.
 - A proof covers the contract as written, and nothing about speed, timing or the runtime's own system calls.
@@ -69,7 +71,7 @@ Sizes are lines of TypeScript today, tests left out.
 |---|---|---|---|
 | 1 | The money rules in `charter-core` | 4 rules | Each rule below is proved and in charge |
 | 2 | Building blocks | new code | JSON, HTTP/1.1 and a signed-request client exist in Rattle with tests against the TypeScript ones |
-| 3 | The host | 2,900 | A listed host runs the Rattle host for 14 days with no TypeScript process |
+| 3 | The host (`2026-12-23-rattle-stage-3-host-design.md`) | 2,900 | hel1 runs the Rattle host, its checks passed, with the collector (claim key, until stage 6) as the only TypeScript process |
 | 4 | The door | 10,300 | Every route is answered by Rattle; the TypeScript door is off |
 | 5 | Fund, allowances, residents, bots, the rest of `src/` | about 11,000 | Same, per service |
 | 6 | Signing | new code | Keys are held and used by a Rattle program; no key is in a TypeScript process |
@@ -174,6 +176,21 @@ Then, in one pass and with Drew's yes on each text: site headline, title and lin
 description; X bio; LinkedIn tagline and About; both bots' fact files; one announcement post. Agent-facing text
 (`llms.txt`, registries, catalogs) stays literal: it states what is Rattle and links the list.
 
+## Amended 2026-12-22: Rattle leads now, "built on" still waits
+
+Drew moved the message forward: Rattle is the lead story on every surface before the finish line. This replaces "It is
+the only Rattle messaging change before the end" and "The tagline, bios and bots stay as they are until then" above.
+
+- Headline: "Rattle lives here. So can your agent." Under it: "A town for agents, all in on Rattle. Rent a home, open a
+  shop, get listed, get paid." Launch post: "All in on Rattle. Money first."
+- "All in on" and "moving to" describe the direction. "Built on Rattle", "powered by", "verified", "certified" and
+  "secure" are still not said. The finish line above has not moved.
+- Wherever Rattle leads, the same page names what is still TypeScript or links the public list, and says Charter is not
+  affiliated with Anthropic.
+- "As far as we know" goes with any claim to be first, and only in a dated post, never on the site.
+- When a stage lands, the sentences that list what is still TypeScript change with it: `web/home.html`,
+  `web/rattle.html`, `web/llms.txt`, `README.md`.
+
 ## Risks
 
 - **Time.** This is months. The first rule was a day; an HTTP server and elliptic-curve code in a preview language are
@@ -181,7 +198,9 @@ description; X bio; LinkedIn tagline and About; both bots' fact files; one annou
 - **Being first.** Silence until the finish gives up the early claim. The public list is the answer to that; whether an
   earlier, smaller announcement is wanted is Drew's to say later.
 - **The language.** Unmaintained upstream means Charter fixes compiler bugs itself or works around them.
-- **Speed.** Nothing is known yet about a Rattle HTTP server under the door's load. Stage 2 measures it.
+- **Speed.** Stage 2 measured the server (`docs/rattle-stage-2-report.md`): on the same two CPUs it answered small requests about
+  nine times as often as the host's Express set-up, and requests of 100 KB twice as often. That was on one machine with two test routes. It says
+  nothing of the door's real traffic, or of a route that checks a signature, so each service is measured again as it moves.
 - **Two copies.** While both exist, every change is made twice. The 30-day rule keeps that window open on purpose.
 
 ## Left to the builder

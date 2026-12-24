@@ -3,8 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { CORE_PROGRAM } from '../core/client.js';
 import { ServiceCore } from '../core/service.js';
-import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram, seeded } from '../door/test-core.js';
 import { PULL } from './pull-rule.js';
+import { REFUND } from './refund-rule.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1573,3 +1574,142 @@ test('pull runs, the real charter-core in charge: the same as the biller alone, 
     c.core.stop();
   }
 });
+
+// ---- charter-core: kind 12 (CHARTER_CORE_REFUND)
+
+/** charter-core for the biller with kind 12 alone, by CHARTER_CORE_REFUND. */
+function refundCore(mode: 'shadow' | 'on', o: { program?: string; args?: string[]; waitMs?: number } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'allow-refund-core-'));
+  const core = ServiceCore.create({
+    service: 'charter-allow', dataDir, rules: [PULL, REFUND], env: { CHARTER_CORE_REFUND: mode }, held: 'an allowance pull was not made',
+    answerMs: 10_000, waitMs: o.waitMs ?? 10_000, log: () => undefined, ...nodeProgram(FAKE_CORE), ...o,
+  })!;
+  return { core, dataDir, read: (f: string) => JSON.parse(readFileSync(join(dataDir, f), 'utf8')) as Record<string, unknown> };
+}
+
+test('kind 12 in charge with no yes: revoked, nothing sent or marked sent, the end waits, and it is refunded once the program answers', async () => {
+  const other = nodeProgram(FAKE_CORE.replace("' refund ' + credit", "' refund ' + (credit === 21000n ? credit + 1n : credit)"));
+  for (const [name, how] of Object.entries({ down: { program: '/no/such/charter-core', args: [], waitMs: 200 }, 'another amount': other })) {
+    const r = rig();
+    const { id } = r.door.home({ state: 'stopping' });
+    r.state.entries[id] = { allowanceId: id, creditMicro: '21000' };
+    const bad = refundCore('on', how);
+    try {
+      for (let i = 0; i < 2; i++) await cycle({ ...rigDeps(r), core: bad.core });
+      assert.deepEqual(r.chain.sends(), ['revoke'], `${name}: revoked once, nothing refunded`);
+      assert.equal(r.credit(id), '21000', name);
+      assert.equal(r.state.entries[id]!.refundInFlight, undefined, `${name}: not marked as sent`);
+      assert.deepEqual(r.state.entries[id]!.ending, { state: 'ended', endReason: 'stopped' }, name);
+      assert.equal(r.door.stateOf(id), 'stopping', `${name}: the door is not told it ended`);
+      assert.ok(r.problems.some((p) => p.key === 'core' && /no yes to refund 21000; not sent/.test(p.msg)), JSON.stringify(r.problems));
+      assert.deepEqual([bad.read('core-state.json').blocked, bad.read('core-state.json').what], [2, 'an allowance refund was not sent'], name);
+    } finally {
+      bad.core.stop();
+    }
+    const good = refundCore('on');
+    try {
+      await cycle({ ...rigDeps(r), core: good.core });
+      assert.deepEqual(r.chain.sends(), ['revoke', `refund:${ACCOUNT}:21000`], name);
+      assert.equal(r.door.stateOf(id), 'ended', name);
+    } finally {
+      good.core.stop();
+    }
+  }
+});
+
+test('kind 12 in shadow: refunded as the biller says, and a difference is written; kind 7, off, is not asked', async () => {
+  const other = nodeProgram(FAKE_CORE.replace("' refund ' + credit", "' refund ' + (credit + 1n)"));
+  const r = rig();
+  const { id } = r.door.home({ state: 'stopping' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000' };
+  const c = refundCore('shadow', other);
+  try {
+    await cycle({ ...rigDeps(r), core: c.core });
+    assert.deepEqual(r.chain.sends(), ['revoke', `refund:${ACCOUNT}:21000`]);
+    await c.core.settled();
+    assert.equal(c.core.counts.asked, 1);
+    assert.match(String(c.read('core-differs.json').why), /kind 12 \(refund\) says refund 21001 where charter-allow says refund 21000$/);
+  } finally {
+    c.core.stop();
+  }
+});
+
+/**
+ * Random ends of an allowance: it is stopped, revoked or expires with some credit; refunds land, are not sent, or lose their
+ * answer, and the operator then says which it was. Checks at every refund that it is the whole credit, that the permission is
+ * closed and that no earlier one is unsettled. CHARTER_REFUND_SEEDS=1-1000 runs those.
+ */
+async function refundRuns(core?: Pick<ServiceCore, 'ruled'>): Promise<string[]> {
+  const story: string[] = [];
+  const [from, to] = (process.env.CHARTER_REFUND_SEEDS ?? '1-60').split('-').map(Number) as [number, number?];
+  for (let seed = from; seed <= (to ?? from); seed++) {
+    const below = seeded(seed);
+    const r = rig();
+    const { id } = r.door.home({ state: ['active', 'approved', 'short'][below(3)] });
+    const e = (r.state.entries[id] = { allowanceId: id, creditMicro: String(below(4) ? below(200_000) : 0) } as AllowState['entries'][string]);
+    r.chain.spent = 200_000n;
+    let landed = 0n;
+    let unsettled = false;
+    const wrong: string[] = [];
+    const log: string[] = [];
+    r.chain.refund = async (_to, micro) => {
+      r.chain.calls.push(`refund:${micro}`);
+      // Kept for after the run: the biller takes whatever a refund throws for a lost answer.
+      if (micro <= 0n || String(micro) !== e.creditMicro) wrong.push(`seed ${seed}: ${micro} of a credit of ${e.creditMicro}`);
+      if (!r.chain.revoked && !r.chain.expired) wrong.push(`seed ${seed}: the permission is open`);
+      if (unsettled) wrong.push(`seed ${seed}: an earlier refund is unsettled`);
+      const how = below(4);
+      if (how === 0) throw new NotSent('not sent');
+      if (how === 1) {
+        unsettled = true;
+        if (below(2)) landed += micro;
+        throw new Error('no answer');
+      }
+      landed += micro;
+      return { tx: '0xrefund' };
+    };
+    for (let step = 0; step < 12; step++) {
+      r.clock.t += 60_000;
+      const act = below(6);
+      if (act === 0) r.stops.add(id);
+      if (act === 1) r.chain.revoked = true;
+      if (act === 2) r.chain.expired = true;
+      if (act === 3 && unsettled) {
+        // resolve-refund sent | unsent, by what the chain shows.
+        if (landed > 0n) e.creditMicro = '0';
+        delete e.refundInFlight;
+        unsettled = false;
+      }
+      await cycle({ ...rigDeps(r), ...(core ? { core } : {}) });
+      log.push(`${act} ${r.chain.sends().join('+')} ${r.door.stateOf(id)} ${r.credit(id)} [${[...new Set(r.problems.map((p) => p.key))].join(' ')}]`);
+      r.problems.length = 0;
+    }
+    assert.deepEqual(wrong, []);
+    if (['ended', 'refused'].includes(r.door.stateOf(id))) assert.equal(e.creditMicro, '0', `seed ${seed}: an end holds nothing back`);
+    story.push(`seed ${seed}: ${log.join('; ')}`);
+  }
+  return story;
+}
+
+let refundsBy: Promise<string[]> | undefined;
+const refundsAlone = (): Promise<string[]> => (refundsBy ??= refundRuns());
+
+test('refund runs: refunds and ends of each sort happen', async () => {
+  const all = (await refundsAlone()).join(' ');
+  for (const k of ['refund:', 'revoke', 'ended', 'refused', '[refund', '[allowance']) assert.ok(all.includes(k), k);
+});
+
+for (const [name, skip, how] of [['the fake', false, {}], ['the real charter-core', coreRunsHere(), { program: CORE_PROGRAM, args: [] }]] as const) {
+  test(`refund runs with kind 12 in charge, ${name}: the same as the biller alone, every refund asked`, { skip, timeout: 600_000 }, async () => {
+    const c = refundCore('on', how as { program?: string; args?: string[] });
+    try {
+      const without = await refundsAlone();
+      assert.deepEqual(await refundRuns(c.core), without);
+      assert.ok(c.core.counts.asked > 20, String(c.core.counts.asked));
+      assert.deepEqual({ ...c.core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, unanswered: 0, lost: 0 });
+      console.log(`${name}, CHARTER_CORE_REFUND on: ${without.length} runs of 12 cycles, ${c.core.counts.asked} refunds asked, all as the biller alone`);
+    } finally {
+      c.core.stop();
+    }
+  });
+}

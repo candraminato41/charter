@@ -121,7 +121,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   /** The lease as the host reports it, with the output fetched when it is done. */
   const settle = async (): Promise<{ lease: Lease; output?: Buffer; finished: boolean }> => {
     const lease = await api.status(leaseId);
-    if ((asleep(lease) || slept) && lease.paidThrough !== undefined) slept = { through: lease.paidThrough, resting: asleep(lease) };
+    if ((lease.sleep || slept) && lease.paidThrough !== undefined) slept = { through: lease.paidThrough, resting: asleep(lease) };
     emit({ kind: 'status', state: lease.state, paidIntervals: lease.paidIntervals, ...(lease.access !== undefined ? { access: lease.access } : {}) });
     if (lease.state === 'done') {
       const output = lease.outputParts ? await api.output(leaseId) : Buffer.alloc(0);
@@ -166,6 +166,9 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       if (!t.duplicate || api.spent() > paidBefore || races >= opts.maxIntervals) ticksPaid++;
       else races++;
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
+      // The door may show the lease as it was before this tick for a few seconds: without this the next read comes at once,
+      // finds the tick uncounted and takes the host for stalled.
+      if (slept && t.paidThrough !== undefined) slept.through = t.paidThrough;
       if (t.duplicate) {
         if (t.paidIntervals > ticksSent) ticksSent = t.paidIntervals;
         if (!slept && t.paidThrough !== undefined && (paidUntil === undefined || t.paidThrough > paidUntil)) paidUntil = t.paidThrough;

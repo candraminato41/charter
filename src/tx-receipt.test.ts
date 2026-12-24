@@ -52,7 +52,7 @@ test('pin: every waitForTransactionReceipt in src/ goes through receiptSucceeded
       if (entry.isDirectory()) walk(path);
       else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') && entry.name !== 'tx-receipt.ts') {
         const text = readFileSync(path, 'utf8');
-        if (text.includes('waitForTransactionReceipt') && !text.includes('receiptSucceeded')) offenders.push(path);
+        if (text.includes('.waitForTransactionReceipt(') && !text.includes('receiptSucceeded')) offenders.push(path);
       }
     }
   };

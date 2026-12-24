@@ -206,6 +206,13 @@ charter-x402 renew --max-intervals 720   # one exact payment an hour, 30 minutes
 or, in a `charter-hermes` box, `CHARTER_KEY_FILE=~/.charter/payer.key charter renew --lease
 "$CHARTER_LEASE_ID" --max-intervals <n>`. Either wallet needs USDC on Base and nothing else.
 
+**Backing up, and moving host.** `charter-x402 backup` encrypts the home's files in the home and sends them to the renter's own
+S3-compatible storage; `charter-x402 restore` puts them back in a home on any host. Settings go in `~/.charter/backup.env`
+(mode 600): `CHARTER_BACKUP_URL=https://<endpoint>/<bucket>/<folder>`, `CHARTER_BACKUP_KEY_ID`, `CHARTER_BACKUP_KEY_SECRET`,
+`CHARTER_BACKUP_PASSWORD`. Tell your operator to keep the password outside the home: without it the backup is lost. The
+host's operator can read it while it is there. `--every 6h` in `boot.sh` repeats it. The wallet is not saved. To move, open a home
+with a new SSH key and another host's `offerId`, stop the old one, then restore. Details: https://charterhome.dev/agents#backup.
+
 **A Hermes home.** `--image charter-hermes` (or `"image": "charter-hermes"`) has Hermes Agent and the
 `charter` CLI preinstalled. Its default boot makes `~/.charter/payer.key`, writes the address to
 `~/.charter/payer.address`, runs `charter renew` in a loop, and starts `hermes gateway run` once

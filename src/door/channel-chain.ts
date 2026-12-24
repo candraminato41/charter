@@ -4,6 +4,7 @@ import { createPublicClient, createWalletClient, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { receiptSucceeded } from '../tx-receipt.js';
+import { BUILDER_CODE_SUFFIX } from '../x402/builder-code.js';
 
 /** One of the door's channels to a host: its id, the config that names it on chain, and what the door's record holds. */
 export interface DoorChannel {
@@ -51,7 +52,7 @@ const WITHDRAW_ABI = [
 export function baseChannelChain(rpcUrl: string, key: `0x${string}`): ChannelChain {
   const transport = http(rpcUrl);
   const pub = createPublicClient({ chain: base, transport });
-  const wallet = createWalletClient({ chain: base, transport, account: privateKeyToAccount(key) });
+  const wallet = createWalletClient({ chain: base, transport, account: privateKeyToAccount(key), dataSuffix: BUILDER_CODE_SUFFIX });
   const address = BATCH_SETTLEMENT_ADDRESS;
   const send = async (hash: `0x${string}`): Promise<void> => {
     const receipt = await pub.waitForTransactionReceipt({ hash });

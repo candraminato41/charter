@@ -1,5 +1,5 @@
 import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
-import { asleep, awakeMsLeft, boxLeft, fallAsleep, holdsBox, wakeDue, wokeUp } from '../sleep.js';
+import { asleep, awakeMsLeft, boxLeft, holdsBox, wakeDue, windowEnded, wokeUp } from '../sleep.js';
 import type { Lease, SleepState } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
@@ -195,6 +195,14 @@ function patchSleep(deps: LoopDeps, id: string, phase: SleepState['phase'], patc
   return true;
 }
 
+/** Puts every home whose awake window has ended to sleep, before anything judges its paid time. */
+function endWindows(deps: LoopDeps): void {
+  for (const l of deps.store.all()) {
+    const next = isHome(l) && l.startedAt !== undefined ? windowEnded(l, deps.now()) : l;
+    if (next !== l) deps.store.put(next);
+  }
+}
+
 /**
  * One step of a home's sleep. True when its box is not up, so there is nothing else to tend. The lease runs at the
  * sleep rate from the moment it is told to sleep, and holds its slot until docker says the box is gone.
@@ -203,11 +211,7 @@ async function tendSleep(deps: LoopDeps, l: Lease): Promise<boolean> {
   const s = l.sleep;
   if (!s) return false;
   const now = deps.now();
-  if (s.phase === 'awake') {
-    if (s.sleepAt === undefined || now < s.sleepAt) return false;
-    deps.store.put(fallAsleep(l, now));
-    return true;
-  }
+  if (s.phase === 'awake') return false;
   // No wake of this process: the host stopped in the middle of one. Its box may be up, and was never billed.
   if (s.phase === 'waking' && !deps.waking?.has(l.id)) patchSleep(deps, l.id, 'waking', { phase: 'stopping' });
   if (s.phase !== 'stopping' || (s.retryAt !== undefined && now < s.retryAt)) return true;
@@ -340,6 +344,7 @@ function watchExit(deps: LoopDeps, id: string): void {
  * against a fresh clock, right before it is decided; the write goes before the await.
  */
 export async function windowTick(deps: LoopDeps): Promise<void> {
+  endWindows(deps);
   const watched = (deps.watched ??= new Set());
   for (const { id } of deps.store.all()) {
     const l = deps.store.get(id);
@@ -388,6 +393,7 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
     deps.log?.(`reconcile: docker did not answer in ${DOCKER_WAIT_MS / 1000} s; no lease judged, the next host start tries again`);
     return;
   }
+  endWindows(deps);
   for (const l of deps.store.all()) {
     // A home at the sleep rate has no box to bring back: the window tick sees to whatever is left of one.
     if (!isLive(l) || asleep(l)) continue;

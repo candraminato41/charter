@@ -26,3 +26,12 @@ pub mod sweep;
 
 /// Kind 10: paid time, asked by a host before it credits a paid tick.
 pub mod paid;
+
+/// Kind 11: what the door has at risk in its hosts' channels, which kind 3 is sent.
+pub mod risk;
+
+/// Kind 12: an ended allowance's credit, sent back to the person.
+pub mod refund;
+
+/// Kind 13: the paid time a payer is shown, never before what the paid ticks bought.
+pub mod floor;

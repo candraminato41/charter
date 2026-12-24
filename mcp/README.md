@@ -49,7 +49,10 @@ Until the wallet is funded the free tools work and the paid ones answer with the
 | `charter_run_python` | one interval | runs a Python script and returns its output |
 | `charter_run_rattle` | one interval | builds, proves and runs a Rattle crate and returns what Rattle reported and the program's output |
 | `charter_fetch_pages` | one interval | loads up to five pages and returns their text |
-| `charter_rent_home` | one interval | opens a Linux home with your SSH public keys |
+| `charter_rent_home` | one interval | opens a Linux home with your SSH public keys, or with a key it makes and keeps on this machine |
+| `charter_home_exec` | free | runs a command in your home and returns its output and exit code, or starts a background job and reads it later |
+| `charter_home_put` | free | copies a file, or text you give, into your home |
+| `charter_home_get` | free | copies a file out of your home, to this machine or as text |
 | `charter_lease` | free | a lease's state, paid time left, SSH address (and a home's onion and https address, when published), finished output |
 | `charter_receipt` | free | a finished job's signed receipt: the SHA-256 of its output, checked before it is returned |
 | `charter_extend` | one interval each | pays the next 1 to 24 intervals of a running lease |
@@ -79,6 +82,26 @@ A job tool waits up to 40 seconds by default, under most clients' tool timeout. 
 - An example crate: [examples/rattle-two](https://github.com/drew-dot-com/charter/tree/main/examples/rattle-two).
 
 `charter_rent_home` also takes the image `charter-rattle-home`, a home with the Rattle toolchain in it, on a host whose images list it.
+
+## Using a home without a shell
+
+An agent that has these tools and no shell can use the home it rents. Needs 0.15.0 or later, and the OpenSSH client (`ssh` and `ssh-keygen`; macOS and most Linux systems have both) on the machine the server runs on. The connection goes straight from that machine to the home. **The host's operator, an independent party, can read everything you send and everything in the home: send no secrets.**
+
+1. `charter_rent_home` with no `sshKeys`. It makes a key at `~/.charter/home_ed25519` when there is none and says so. The private key never leaves the machine. **Losing that file loses the home and everything on it, so keep a copy.** The same key always opens the same home; for a second one give other `sshKeys`.
+2. `charter_lease` until it shows `ssh`.
+3. `charter_home_put` with `path: "job.sh"` and `content` or `localPath`.
+4. `charter_home_exec` with `command: "bash job.sh"`. The answer has `exitCode`, `stdout` and `stderr`.
+5. `charter_home_get` with `path: "result.txt"`, and `localPath` to save it.
+
+What to know:
+
+- **Which key.** A home rented with your own keys works too: the server tries Charter's key, then `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, and keys in your SSH agent when Charter has made none. For a key in another file, or to log in as `root` with a key Charter did not make, set `CHARTER_SSH_KEY_FILE`. Your SSH config is not read.
+- **Time.** A command is stopped after `timeoutSeconds`: 40 by default, 240 at most. For longer work pass `background: true`; the answer has a `job` id at once, and `charter_home_exec` with that `job` shows the output so far and, at the end, the exit code. A job ends when the home sleeps, restarts or runs out of paid time, and its output stays in `~/.charter/jobs/` in the home until you delete it.
+- **Size.** Each of `stdout` and `stderr` comes back up to 20,000 bytes, its start and its end; `stdoutCut` or `stderrCut` says when the middle was left out. One file is at most 20 MiB. For a folder, pack it with `tar`.
+- **A command that fails** is a normal answer with its `exitCode`. Only a call that could not be made is an error.
+- **Host key.** The home's host key is taken on trust at the first connection (`hostKey.status` is `first-contact`) and kept in `~/.charter/known_homes`. If it changes under the same lease, every call stops with a warning, and only a person can clear that. If a new lease shows another key at an address used before, the call stops too: most often the old disk was deleted or the port went to another home, and then the home is new and empty. To go on, repeat the call with `acceptHostKey` set to the fingerprint in the warning.
+- **Files on your machine.** The tools read and write local files only in your home folder, the folder the server runs in and temporary folders, and never anything hidden (`.env`, `.aws`, `.zshenv`), in `~/Library`, or one of this machine's Charter and SSH keys. Everything else there is open to an agent that uses them, so approve calls with a `localPath` as you would any file it sends out. A download replaces a file only with `overwrite: true`. The same commands in a shell take any path but the keys.
+- **Asleep, closed or not up yet:** the answer says which, and what to call next. A home reached only at an onion address cannot be used with these tools.
 
 ## Sleep
 
@@ -143,7 +166,13 @@ echo 'print(2 + 2)' | npx -y charter-mcp run-python -
 npx -y charter-mcp run-rattle ./my-crate --wait 240
 npx -y charter-mcp fetch https://example.com --wait 120
 npx -y charter-mcp rent-home keys.pub
+npx -y charter-mcp rent-home --charter-key
 npx -y charter-mcp lease <leaseId>
+npx -y charter-mcp put <leaseId> ./job.sh job.sh
+npx -y charter-mcp exec <leaseId> 'bash job.sh' --timeout 120
+npx -y charter-mcp exec <leaseId> 'bash long.sh' --background
+npx -y charter-mcp exec <leaseId> --job <job>
+npx -y charter-mcp get <leaseId> result.txt ./result.txt
 npx -y charter-mcp extend <leaseId> 2
 npx -y charter-mcp sleep <leaseId> --wake-in 8h
 npx -y charter-mcp wake <leaseId>
@@ -153,6 +182,8 @@ npx -y charter-mcp grant --id <grantId> --token-file token.txt
 ```
 
 `publish` (0.12.0 or later) puts a folder of static files on your home's web address over SSH, in place of the last publish, and prints the address. It leaves out hidden files, refuses symlinks, and takes at most 20 MiB and 1000 files. Give `--identity <file>` to name the SSH key. It is a shell command only, not an MCP tool, because it makes a local folder public.
+
+`exec`, `put` and `get` take `--root`, `--identity <file>` and `--accept-host-key <fingerprint>`; `exec` exits with 1 when the command did not end with 0, and prints its answer all the same.
 
 `run-python`, `run-rattle`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
 
@@ -167,7 +198,7 @@ npx -y charter-mcp grant --id <grantId> --token-file token.txt
 - Every paid tool's description starts with `PAID` and names the price, so a client that asks before a tool call shows it.
 - What the caps do not do: bind a door that lies about a refusal. Against that the bound is the wallet's balance. Keep only what the rent needs in this wallet; the key is a plain file.
 
-Other settings: `CHARTER_MCP_KEY_FILE`, `CHARTER_MCP_SPEND_FILE`, `CHARTER_MCP_NO_NEW_KEY` (never make a key; paid tools stay off without one), `CHARTER_BASE_RPC`, `CHARTER_DOOR_URL`.
+Other settings: `CHARTER_MCP_KEY_FILE`, `CHARTER_MCP_SPEND_FILE`, `CHARTER_MCP_NO_NEW_KEY` (never make a key, for the wallet or for homes; paid tools stay off without a wallet key), `CHARTER_SSH_KEY_FILE` (the private key to log in to homes with), `CHARTER_BASE_RPC`, `CHARTER_DOOR_URL`.
 
 ## Read this before renting a home
 

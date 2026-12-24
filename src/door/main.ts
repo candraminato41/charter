@@ -17,7 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
+import { CAPITAL, CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, FLOOR, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
 import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
@@ -225,20 +225,25 @@ async function main(): Promise<void> {
   const referralMode = modeOf(REFERRAL, env);
   // By CHARTER_CORE_SWEEP, the daily sweep to the operator's address: kind 9.
   const sweepMode = modeOf(SWEEP, env);
-  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode];
+  // By CHARTER_CORE_CAPITAL, the two totals that a deposit is weighed by: kind 11.
+  const capitalMode = modeOf(CAPITAL, env);
+  // By CHARTER_CORE_FLOOR, the paid time a payer is shown: kind 13.
+  const floorMode = modeOf(FLOOR, env);
+  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode, capitalMode, floorMode];
   const coreState = join(dataDir, CORE_STATE_FILE);
   // The ops check watches this file, so it is there only while charter-core is in charge.
   if (!modes.includes('on')) rmSync(coreState, { force: true });
   const core = modes.every((m) => m === 'off') ? undefined
-    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, capital: capitalMode, floor: floorMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
   // A setting that is `on` ahead of the installed program stops the door here, before anything is paid; one in shadow is
   // alerted on and the door goes on. Kind 1 is not checked so: every program has it.
-  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
+  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP, CAPITAL, FLOOR]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
     ...(core && mode !== 'off' ? { core } : {}),
     ...(core?.ranges ? { ranges: core.ranges } : {}),
     ...(core?.deposits ? { deposits: core.deposits } : {}),
+    ...(core?.risks ? { risks: core.risks } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,
@@ -295,6 +300,7 @@ async function main(): Promise<void> {
     hostDailyLoss: funding.hostDailyLoss,
     depositTimeoutDailyCap: funding.depositTimeoutDailyCap,
     ...(core?.timeouts ? { timeouts: core.timeouts } : {}),
+    ...(core?.floors ? { floors: core.floors } : {}),
     fundingWaiting,
     ledger,
     dataDir,

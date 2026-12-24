@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, http, parseAbi } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
+import { BUILDER_CODE_SUFFIX } from '../x402/builder-code.js';
 import { BASE_USDC } from '../x402/seller.js';
 import { receiptSucceeded } from '../tx-receipt.js';
 import type { ReferralConfig } from './config.js';
@@ -416,7 +417,7 @@ export function baseReferralSend(rpcUrl: string, key: `0x${string}`): ReferralSe
   const transport = http(rpcUrl);
   const pub = createPublicClient({ chain: base, transport });
   const account = privateKeyToAccount(key);
-  const wallet = createWalletClient({ chain: base, transport, account });
+  const wallet = createWalletClient({ chain: base, transport, account, dataSuffix: BUILDER_CODE_SUFFIX });
   return async (to, amount) => {
     let request;
     try {

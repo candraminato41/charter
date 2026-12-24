@@ -89,7 +89,7 @@ expect 1 'charter-core in shadow gives the door no answer, so nothing is compare
 rm "$T/data/core-differs.json"; expect 0 'no difference in shadow' ok/ok 'and recovers' ok
 
 # The grant fund and the allowance biller: their own folder, their own keys, their own words. The door's keys are not touched.
-for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':CHARTER_CORE_PULL host:'the host':'a paid tick was not credited':CHARTER_CORE_PAID; do
+for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':'CHARTER_CORE_PULL or CHARTER_CORE_REFUND' host:'the host':'a paid tick was not credited':CHARTER_CORE_PAID; do
   IFS=: read -r name who what setting <<<"$svc"
   D="$T/$name"; mkdir -p "$D"
   svc_run() { CHARTER_OPS_ENV=/nonexistent CHARTER_CORE_KEY="$name-core" CHARTER_CORE_DATA="$D" CHARTER_DOOR_DATA="$T/data" CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" --alert; }
@@ -99,7 +99,7 @@ for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRA
   if [ "$rc" = 0 ] && grep -q 'not in charge' <<<"$out" && [ "$(st "$name-core")" = ok ] && [ "$(st "$name-core-held")" = ok ] && [ "$(st "$name-core-shadow")" = ok ]; then echo "PASS $name: no file, not in charge"; else echo "FAIL $name not in charge: $rc $out"; fails=1; fi
   echo "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes for grant ab\",\"what\":\"$what\"}" > "$D/core-state.json"
   out="$(svc_run)"; rc=$?
-  if [ "$rc" = 1 ] && grep -q "FAIL: $what (1 held back since $who started; the last: no yes for grant ab). Undo: remove $setting" <<<"$out" && [ "$(st "$name-core-held")" = fail ] && [ "$(st "$name-core")" = ok ]; then echo "PASS $name: held back alerts at once under $name-core-held"; else echo "FAIL $name held back: $rc $(st "$name-core-held") $out"; fails=1; fi
+  if [ "$rc" = 1 ] && grep -q "FAIL: $what (1 held back since $who started; the last: no yes for grant ab). Undo: remove ${setting%% *}" <<<"$out" && [ "$(st "$name-core-held")" = fail ] && [ "$(st "$name-core")" = ok ]; then echo "PASS $name: held back alerts at once under $name-core-held"; else echo "FAIL $name held back: $rc $(st "$name-core-held") $out"; fails=1; fi
   echo "{\"at\":$(ago 2),\"count\":3,\"why\":\"grant ab: kind 5 (day_cap) says no cap where charter-fund says ok\"}" > "$D/core-differs.json"
   out="$(svc_run)"; rc=$?
   if [ "$rc" = 1 ] && grep -q "in shadow differs from $who (3 since $who started): grant ab: kind 5" <<<"$out" && [ "$(st "$name-core-shadow")" = fail ]; then echo "PASS $name: a difference alerts under $name-core-shadow"; else echo "FAIL $name differs: $rc $(st "$name-core-shadow") $out"; fails=1; fi

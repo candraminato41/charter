@@ -462,6 +462,34 @@ test('a repeating schedule wakes, sleeps after its window, and wakes again; an e
   }
 });
 
+test('a host that was down when an awake window ended bills the home asleep from its end, and closes nothing for it', async () => {
+  // One hour paid is judged as run out at the awake rate; ten hours are only billed wrong.
+  for (const hours of [1, 10]) for (const how of ['restart', 'pass'] as const) {
+    const h = await rig();
+    try {
+      const id = h.home(1, hours);
+      await h.sleep(id, { wakeAt: T0 + HOUR, everyMinutes: 1440, awakeMinutes: 12 });
+      await h.pass();
+      h.clock.t = T0 + HOUR;
+      await h.pass();
+      assert.equal(h.get(id).sleep!.phase, 'awake');
+      const end = T0 + HOUR + 12 * MIN;
+      assert.equal(h.get(id).sleep!.sleepAt, end);
+      h.clock.t = end + 3 * HOUR;
+      await h[how]();
+      // One hour asleep is 5 minutes, then 12 minutes awake.
+      assert.equal(h.get(id).paidThrough, end + 12 * (hours * HOUR - 17 * MIN), how);
+      assert.equal(h.get(id).state, 'running');
+      await h.pass(2);
+      assert.equal(h.get(id).sleep!.phase, 'asleep');
+      assert.equal(h.get(id).sleep!.wakeAt, T0 + 25 * HOUR);
+      assert.equal(h.boxes.has(id), false);
+    } finally {
+      h.close();
+    }
+  }
+});
+
 test('a tick paid asleep adds twelve hours; one that does not settle is taken back even if the home woke meanwhile', async () => {
   let fail = false;
   let between: () => Promise<void> = async () => undefined;

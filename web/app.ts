@@ -1,3 +1,4 @@
+import { mayPay, payFrom } from './own-leases.js';
 import { crateProblem, runLine, verdictOf, type RattleResult } from '../src/rattle-crate.js';
 import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
@@ -630,6 +631,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
         });
         const id = (a.body as { leaseId?: unknown } | undefined)?.leaseId;
         if (a.status === 200 && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)) {
+          payFrom(id, store());
           location.hash = `#/lease/${id}`;
           return;
         }
@@ -650,6 +652,8 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
 interface LeasePage {
   id: string;
   alive: boolean;
+  /** This browser opened the lease, or its user said to pay for it: until then nothing is paid (own-leases.ts). */
+  mayPay: boolean;
   timer: number | undefined;
   /** What the lease page knows of the lease and its ticks (see ticker.ts). */
   t: TickState;
@@ -721,7 +725,7 @@ async function showLease(id: string, token: number): Promise<void> {
   ui.interval.hidden = true;
   ui.stateChip.hidden = true;
   const page: LeasePage = {
-    id, alive: true, timer: undefined, t: newTickState(), offer: undefined, lastPoll: 0, polling: undefined,
+    id, alive: true, mayPay: mayPay(id, store()), timer: undefined, t: newTickState(), offer: undefined, lastPoll: 0, polling: undefined,
     notice: undefined, output: { state: 'idle' }, story: newTimeline(), ui,
   };
   current = page;
@@ -803,7 +807,7 @@ function step(p: LeasePage): void {
   const final = isFinal(p.t.lease);
   const settled = leaseSettled(p.t.lease, p.output.state);
   if (!p.polling && !settled && now - p.lastPoll >= (final ? POLL_FINAL_MS : pollMs(p.offer?.intervalSeconds))) void poll(p);
-  if ((dev || wallet) && shouldTick(p.t, now)) void payTick(p);
+  if (p.mayPay && (dev || wallet) && shouldTick(p.t, now)) void payTick(p);
   render(p);
   p.timer = window.setTimeout(() => step(p), STEP_MS);
 }
@@ -921,7 +925,8 @@ function render(p: LeasePage): void {
   let next = '';
   if (lease && !isFinal(lease)) {
     const due = nextTickAt(lease, now, interval);
-    if (p.t.ticking) next = 'Paying the next interval now';
+    if (!p.mayPay) next = 'This page is not paying for it';
+    else if (p.t.ticking) next = 'Paying the next interval now';
     else if (p.t.halt) next = 'Payments are paused';
     else if (!dev && !wallet) next = 'Waiting for your wallet';
     else if (due !== null) next = due <= now ? 'Next payment is due' : `Next payment in ${Math.ceil((due - now) / 1000)} s`;
@@ -930,10 +935,12 @@ function render(p: LeasePage): void {
   ui.throughSub.textContent = lease && lease.state === 'awaiting_first_tick' && next ? next : ui.throughSub.textContent;
 
   const closed = lease?.state === 'closed' ? (lease.closedReason ? CLOSE_REASON[lease.closedReason] : undefined) ?? 'The lease closed.' : '';
-  const needsWallet = !dev && !wallet && !!lease && !isFinal(lease);
+  const asksToPay = !p.mayPay && !!lease && !isFinal(lease);
+  const needsWallet = !asksToPay && !dev && !wallet && !!lease && !isFinal(lease);
+  const each = p.offer ? `${formatUsdc(BigInt(p.offer.tickPrice))} per ${duration(p.offer.intervalSeconds)}` : undefined;
   // The announced wallets are in the key: a second wallet announcing late must rebuild the connect box
   // with its picker, or Connect throws CHOOSE_WALLET with no picker ever appearing to choose from.
-  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
+  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${asksToPay && each}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
     const out: Child[] = [];
     if (lease?.state === 'booting') out.push(el('p', 'muted', 'Starting the machine. The host is a hidden service, so the first answer can take 15 to 30 seconds.'));
     if (closed) out.push(el('div', 'msg warn', closed));
@@ -947,6 +954,16 @@ function render(p: LeasePage): void {
           step0(p);
         })));
       }
+      out.push(box);
+    }
+    if (asksToPay) {
+      const box = el('div', 'msg warn', `This lease was not opened in this browser, so nothing is paid for it from here. If you pay, it costs ${each ?? 'the host\'s price'} from your wallet for as long as this page is open. Whoever holds its keys has the use of the machine, which may not be you.`);
+      box.append(el('div', 'actions', button('Pay for this lease', () => {
+        payFrom(p.id, store());
+        p.mayPay = true;
+        render(p);
+        step0(p);
+      })));
       out.push(box);
     }
     if (needsWallet) {

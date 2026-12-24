@@ -7,11 +7,41 @@ export function coreRunsHere(): false | string {
 }
 
 /**
- * charter-core's rules (kinds 1 to 10) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * charter-core's rules (kinds 1 to 13) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
  * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
  */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
   const top = (1n << 64n) - 1n;
+  if (l.startsWith('11 ')) {
+    const [, id, before, ...hosts] = l.split(' ').map((x) => BigInt(x));
+    if (before === undefined || hosts.length % 2) return process.stdout.write('1 0 no unreadable\\n');
+    let risk = before;
+    for (let i = 0; i < hosts.length; i += 2) if (hosts[i] > hosts[i + 1]) risk += hosts[i] - hosts[i + 1];
+    return process.stdout.write('11 ' + id + (risk > top ? ' no too_big' : ' risk ' + risk) + '\\n');
+  }
+  if (l.startsWith('13 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 13) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, opened, interval, ticks, slept, since, wake, every, awake, now, resting, said] = n;
+    const plus = (x) => (x > 0n ? x : 0n);
+    let run = 0n;
+    if (since && now > since) {
+      if (!wake || now <= wake) run = now - since;
+      else if (wake >= since) run = wake - since + (every > awake ? ((now - wake) / every) * (every - awake) + plus(((now - wake) % every) - awake) : 0n);
+    }
+    const saved = (slept + run) * 11n;
+    const end = opened + interval * ticks + saved / 12n;
+    const floor = resting && end > now ? now + (end - now) * 12n : end;
+    const big = saved > top || floor > top || end > top;
+    return process.stdout.write('13 ' + id + (big ? ' no too_big' : ' show ' + (said > floor ? said : floor)) + '\\n');
+  }
+  if (l.startsWith('12 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, credit, closed, sent] = n;
+    const no = closed !== 1n ? 'open' : sent !== 0n ? 'sent' : credit === 0n ? 'nothing' : '';
+    return process.stdout.write('12 ' + id + (no ? ' no ' + no : ' refund ' + credit) + '\\n');
+  }
   if (l.startsWith('10 ')) {
     const n = l.split(' ').map((x) => BigInt(x));
     if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');

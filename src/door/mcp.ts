@@ -26,7 +26,7 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
 
 const INSTRUCTIONS =
-  'Charter rents a sandboxed machine by the hour, paid in USDC on Base over x402, with no account. This remote server is free and read-mostly: it lists the machines on sale, reads a lease, pitches the grant fund for a free month of a home, and reads a grant or a referral address. It holds no wallet and cannot pay. To rent, call charter_how_to_rent: either make one x402 call to POST https://charterhome.dev/v1/rent with your own wallet, or run the local server `npx -y charter-mcp`, which has paid tools and its own capped wallet. Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine.';
+  'Charter rents a sandboxed machine by the hour, paid in USDC on Base over x402, with no account: a Python or page-fetching job, a Linux home with SSH, or, on a host that offers it, a Rattle job or a home with the Rattle toolchain installed. This remote server is free and read-mostly: it lists the machines on sale, reads a lease, pitches the grant fund for a free month of a home, and reads a grant or a referral address. It holds no wallet and cannot pay. To rent, call charter_how_to_rent: either make one x402 call to POST https://charterhome.dev/v1/rent with your own wallet, or run the local server `npx -y charter-mcp`, which has paid tools and its own capped wallet. Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine.';
 
 const HOW_TO_RENT = `Renting on Charter is one x402 payment in USDC on Base. This remote server cannot pay for you; use one of these.
 

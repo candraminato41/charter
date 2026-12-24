@@ -10,12 +10,13 @@ mod Guarantee ⦃this_target : ThisTarget⦄ where
 from Rattle.job.contracts use main-guarantee
 from Rattle.job.specs.Calls use Answering, Exits
 from Rattle.job.specs.Deposit use Gives, Question
+from Rattle.job.specs.Risk use Counts, at_risk
 from Rattle.job.specs.Tick use Bounded, decide
 from Rattle.job.specs.Text use answer, answers
 from Rattle.job.types use Ask, Sign
 from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
 from RattleGenerated.Logic.Special use Both
-from RattleGenerated.Prelude use [], cond, false, ltb, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], cond, false, ltb, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
 from std.Option use none
 from std.Path use ap, sym, ◌∙◌
 from text.TextBytes use bytes
@@ -69,7 +70,7 @@ another_version : answer (bytes "2 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no
 another_version = refl
 
 -- A kind that has no rule yet, and a kind with a leading zero.
-an_unknown_kind : answer (bytes "12 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+an_unknown_kind : answer (bytes "14 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
 an_unknown_kind = refl
 
 kind_01 : answer (bytes "01 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
@@ -285,3 +286,89 @@ paid_too_big = refl
 
 a_paid_field_missing : answer (bytes "10 35 1000 3600000") ≡ bytes "1 0 no unreadable\n"
 a_paid_field_missing = refl
+
+-- ---- Kind 11: `11 <id> <before> <deposited1> <charged1> ...`
+
+-- Whatever the other hosts have charged, a host's deposit is covered by its own charge and the total.
+hides_nothing : (before deposited charged total : ℕ) (rest : List ℕ)
+    → Counts before (deposited ∷ charged ∷ rest) total → deposited ≤ charged + total
+hides_nothing before deposited charged total rest same = grind only same
+
+-- One host: 500000 deposited, 13000 charged.
+one_host : answer (bytes "11 36 0 500000 13000") ≡ bytes "11 36 risk 487000\n"
+one_host = refl
+
+-- A host that has charged more than was deposited takes nothing off the others.
+no_less_than_nothing : answer (bytes "11 37 0 5000 9000 500000 0") ≡ bytes "11 37 risk 500000\n"
+no_less_than_nothing = refl
+
+-- The next piece of a long list, on top of the total so far.
+the_next_piece : answer (bytes "11 38 487000 100000 0") ≡ bytes "11 38 risk 587000\n"
+the_next_piece = refl
+
+no_hosts : answer (bytes "11 39 0") ≡ bytes "11 39 risk 0\n"
+no_hosts = refl
+
+risk_too_big : answer (bytes "11 40 18446744073709551615 1 0") ≡ bytes "11 40 no too_big\n"
+risk_too_big = refl
+
+half_a_host : answer (bytes "11 41 0 500000") ≡ bytes "1 0 no unreadable\n"
+half_a_host = refl
+
+-- ---- Kind 12: `12 <id> <credit> <closed> <sent>`
+
+a_refund : answer (bytes "12 42 161000 1 0") ≡ bytes "12 42 refund 161000\n"
+a_refund = refl
+
+-- The permission can still be pulled from.
+still_open : answer (bytes "12 43 161000 0 0") ≡ bytes "12 43 no open\n"
+still_open = refl
+
+-- A refund was sent and its outcome is not known: never a second.
+a_second_refund : answer (bytes "12 44 161000 1 1") ≡ bytes "12 44 no sent\n"
+a_second_refund = refl
+
+no_credit : answer (bytes "12 45 0 1 0") ≡ bytes "12 45 no nothing\n"
+no_credit = refl
+
+a_refund_field_missing : answer (bytes "12 46 161000 1") ≡ bytes "1 0 no unreadable\n"
+a_refund_field_missing = refl
+
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
+
+-- Two hours paid, and the host says that the time ran out long ago.
+an_early_time : answer (bytes "13 47 1000 3600000 2 0 0 0 0 0 0 0 1") ≡ bytes "13 47 show 7201000\n"
+an_early_time = refl
+
+-- It names no time at all.
+no_time_named : answer (bytes "13 48 1000 3600000 2 0 0 0 0 0 0 0 0") ≡ bytes "13 48 show 7201000\n"
+no_time_named = refl
+
+-- A later time: the host's own.
+a_later_time : answer (bytes "13 49 1000 3600000 2 0 0 0 0 0 0 0 9000000") ≡ bytes "13 49 show 9000000\n"
+a_later_time = refl
+
+a_floor_too_big : answer (bytes "13 50 18446744073709551615 1 1 0 0 0 0 0 0 0 0") ≡ bytes "13 50 no too_big\n"
+a_floor_too_big = refl
+
+ticks_too_many : answer (bytes "13 51 0 18446744073709551615 2 0 0 0 0 0 0 0 0") ≡ bytes "13 51 no too_big\n"
+ticks_too_many = refl
+
+a_floor_field_missing : answer (bytes "13 52 1000 3600000 2 0 0 0 0 0 0 0") ≡ bytes "1 0 no unreadable\n"
+a_floor_field_missing = refl
+
+-- Twelve hours asleep before this, awake now: they used one of the three paid hours.
+a_night_asleep : answer (bytes "13 53 1000 3600000 3 43200000 0 0 0 0 0 0 1") ≡ bytes "13 53 show 50401000\n"
+a_night_asleep = refl
+
+-- Asleep for twelve hours so far. Two hours are left, and they last a day.
+still_asleep : answer (bytes "13 54 1000 3600000 3 0 1000 0 0 0 43201000 1 1") ≡ bytes "13 54 show 129601000\n"
+still_asleep = refl
+
+-- The wake was due twelve hours in, and it is twenty hours on: the eight hours since then count as awake.
+after_the_wake : answer (bytes "13 55 1000 3600000 30 0 1000 43201000 0 0 72001000 0 1") ≡ bytes "13 55 show 147601000\n"
+after_the_wake = refl
+
+-- Awake for one hour of every thirteen from then on: of the next twenty-six, twenty-four asleep.
+on_a_schedule : answer (bytes "13 56 1000 3600000 30 0 1000 43201000 46800000 3600000 136801000 0 1") ≡ bytes "13 56 show 226801000\n"
+on_a_schedule = refl

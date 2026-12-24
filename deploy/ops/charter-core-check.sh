@@ -9,7 +9,7 @@
 # difference seen in shadow (CoreDiffer). Which service: CHARTER_CORE_KEY, the alert key, says it and its folder's default:
 #   core        the door,               ${CHARTER_DOOR_DATA:-/root/charter-door/data} (the default)
 #   fund-core   the grant fund,         /root/charter-fund/data   (CHARTER_CORE_GRANT)
-#   allow-core  the allowance biller,   /root/charter-allow/data  (CHARTER_CORE_PULL)
+#   allow-core  the allowance biller,   /root/charter-allow/data  (CHARTER_CORE_PULL, CHARTER_CORE_REFUND)
 #   host-core   a host,                 ${CHARTER_DATA_DIR:-$HOME/.local/share/charter}  (CHARTER_CORE_PAID)
 # CHARTER_CORE_DATA names another folder. Three kinds of trouble, each with its own alert key, so one never mutes the other
 # and each recovers on its own:
@@ -46,14 +46,14 @@ case "$KEY" in
     undo="Undo: remove CHARTER_CORE_GRANT from fund.env, or set it to shadow, and recreate charter-fund" ;;
   allow-core)
     DATA="${CHARTER_CORE_DATA:-/root/charter-allow/data}"; who="the allowance biller"
-    title="Charter core: allowance pulls"; shadowTitle="Charter core: allowance biller differences in shadow"
-    setting=CHARTER_CORE_PULL
-    undo="Undo: remove CHARTER_CORE_PULL from allow.env, or set it to shadow, and recreate charter-allow" ;;
+    title="Charter core: allowance pulls and refunds"; shadowTitle="Charter core: allowance biller differences in shadow"
+    setting="CHARTER_CORE_PULL or CHARTER_CORE_REFUND"
+    undo="Undo: remove CHARTER_CORE_PULL and CHARTER_CORE_REFUND from allow.env, or set them to shadow, and recreate charter-allow" ;;
   host-core)
     DATA="${CHARTER_CORE_DATA:-${CHARTER_DATA_DIR:-$HOME/.local/share/charter}}"; who="the host"
     title="Charter core: this host's paid ticks"; shadowTitle="Charter core: host differences in shadow"
     setting=CHARTER_CORE_PAID
-    undo="Undo: remove CHARTER_CORE_PAID from ~/.config/charter/env, or set it to shadow, and restart charter-host" ;;
+    undo="Undo: remove CHARTER_CORE_PAID from ~/.config/charter/env, or set it to shadow, and restart charter-host. Not if charter-host-rattle runs here: docs/ops.md, On a switched server" ;;
   *) echo "charter-core-check: CHARTER_CORE_KEY must be core, fund-core, allow-core or host-core, not $KEY" >&2; exit 2 ;;
 esac
 heldTitle="$title held back"

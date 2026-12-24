@@ -302,3 +302,38 @@ test('run-rattle takes one crate folder, --unproved, --wait and --referral', asy
   for (const argv of [[], ['./a', './b'], ['./a', '--prove']]) assert.equal((await cli(['run-rattle', ...argv], t.i)).code, 2, argv.join(' '));
   assert.equal((await cli(['run-python', 'x.py', '--unproved'], t.i)).code, 2, 'a flag of run-rattle only');
 });
+
+test('exec, put and get pass what was typed, and exec exits 1 when the command failed', async () => {
+  const asked: unknown[][] = [];
+  let answer: unknown = { exitCode: 0 };
+  const act = (name: string) => async (...a: unknown[]) => (asked.push([name, ...a]), answer);
+  const run = (...argv: string[]) => cli(argv, { ...io({}, 'typed').i, actions: () => ({ homeExec: act('exec'), homePut: act('put'), homeGet: act('get') }) as unknown as Actions });
+  assert.equal((await run('exec', ID, 'ls -la', '--timeout', '9', '--root', '--identity', 'k', '--accept-host-key', 'SHA256:x')).code, 0);
+  assert.equal((await run('exec', ID, 'x', '--background')).code, 0);
+  await run('put', ID, 'a.sh', 'b.sh', '--executable');
+  await run('put', ID, '-', 'b.sh');
+  await run('get', ID, 'out', 'here', '--overwrite');
+  await run('get', ID, 'out');
+  assert.deepEqual(asked, [
+    ['exec', ID, { command: 'ls -la', timeoutSeconds: 9, person: true, user: 'root', identity: 'k', acceptHostKey: 'SHA256:x' }],
+    ['exec', ID, { command: 'x', background: true, person: true }],
+    ['put', ID, { path: 'b.sh', localPath: 'a.sh', executable: true, person: true }],
+    ['put', ID, { path: 'b.sh', content: 'typed', person: true }],
+    ['get', ID, { path: 'out', localPath: 'here', overwrite: true, person: true }],
+    ['get', ID, { path: 'out', person: true }],
+  ]);
+  for (const [a, code] of [[{ exitCode: 3, stdout: 's' }, 1], [{ exitCode: null, timedOut: true }, 1], [{ state: 'running', exitCode: null }, 0], [{ state: 'stopped', exitCode: null }, 1]] as const) {
+    answer = a;
+    const r = await run('exec', ID, '--job', 'a'.repeat(16));
+    assert.equal(r.code, code);
+    assert.deepEqual(JSON.parse(r.out), a);
+  }
+  for (const argv of [['exec', ID], ['exec', ID, 'ls', '-la'], ['exec', ID, 'ls', 'b'], ['exec', ID, 'x', '--job', 'j'], ['exec', ID, 'x', '--timeout', '1s'], ['put', ID, 'a'], ['get', ID]]) assert.equal((await run(...argv)).code, 2, argv.join(' '));
+});
+
+test('rent-home --charter-key rents with the key kept on this machine', async () => {
+  const t = io();
+  assert.equal((await cli(['rent-home', '--charter-key'], t.i)).code, 0);
+  assert.equal((await cli(['rent-home', '--charter-key', 'keys.pub'], t.i)).code, 2);
+  assert.deepEqual(t.calls, [['rentHome', undefined, undefined, undefined]]);
+});

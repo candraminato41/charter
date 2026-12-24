@@ -38,6 +38,13 @@ export const RULES: readonly CoreRule[] = [
   { kind: 9, name: 'sweep', setting: 'CHARTER_CORE_SWEEP', check: { fields: [40_000_000n, 15_000_000n, 0n], answer: 'send 25000000' } },
   // A tick on a sleeping home, paid through 1000, at an hour's interval (src/host/paid-rule.test.ts): from, intervalMs, rate.
   { kind: 10, name: 'paid', setting: 'CHARTER_CORE_PAID', check: { fields: [1000n, 3_600_000n, 12n], answer: 'until 43201000' } },
+  // One host, and one that has charged more than was deposited (src/door/risk-rule.test.ts): before, then deposited and charged of each.
+  { kind: 11, name: 'capital', setting: 'CHARTER_CORE_CAPITAL', check: { fields: [0n, 500_000n, 13_000n, 5000n, 9000n], answer: 'risk 487000' } },
+  // An ended allowance's credit, its permission revoked, nothing sent yet (src/allow/refund-rule.test.ts): credit, closed, sent.
+  { kind: 12, name: 'refund', setting: 'CHARTER_CORE_REFUND', check: { fields: [161_000n, 1n, 0n], answer: 'refund 161000' } },
+  // Two hourly ticks and thirteen hours asleep, and a host that says the time ran out long ago (src/door/floor-rule.test.ts):
+  // opened, interval, ticks, slept, since, wake, every, awake, now, resting, said.
+  { kind: 13, name: 'floor', setting: 'CHARTER_CORE_FLOOR', check: { fields: [1000n, 3_600_000n, 2n, 3_600_000n, 1000n, 0n, 0n, 0n, 43_201_000n, 1n, 1n], answer: 'show 126001000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */

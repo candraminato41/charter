@@ -75,6 +75,16 @@ function scheduleOf(s: SleepRequest): SleepRequest {
   };
 }
 
+/**
+ * An awake home whose awake window has ended, at the sleep rate from the window's end: a host that was down then bills no
+ * awake time past it. Anything else is returned unchanged.
+ */
+export function windowEnded(l: Lease, now: number): Lease {
+  const at = l.sleep?.phase === 'awake' ? l.sleep.sleepAt : undefined;
+  if (l.state !== 'running' || at === undefined || now < at || (l.paidThrough ?? 0) <= at) return l;
+  return fallAsleep(l, at);
+}
+
 /** An awake home told to sleep, on `schedule` or the repeating one it has. Its box is still to be stopped (`stopping`). */
 export function fallAsleep(l: Lease, now: number, schedule: SleepRequest = l.sleep ?? {}): Lease {
   const left = Math.max(0, (l.paidThrough ?? now) - now);

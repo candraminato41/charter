@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
-import { addSecrets, bootState, pullCore, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
+import { addSecrets, bootState, allowCore, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
 import { emptyState, loadState, saveState, type AllowEntry } from './state.js';
 import type { BillerDeps } from './biller.js';
 
@@ -231,17 +231,17 @@ const BEFORE_PULL = FAKE_CORE.replace("if (l.startsWith('7 '))", 'if (false)');
 test('a setting that is on ahead of the binary stops the process; in shadow the biller starts, and the watched file says so', async () => {
   for (const [program, why] of [[{ ...nodeProgram(BEFORE_PULL), answerMs: 10_000, waitMs: 10_000 }, 'CHARTER_CORE_PULL needs a newer charter-core'], [{ program: '/no/such/charter-core', args: [], waitMs: 200 }, 'CHARTER_CORE_PULL: charter-core did not start']] as const) {
     const o = { ...program, log: () => undefined, args: [...program.args] };
-    await assert.rejects(pullCore({ CHARTER_CORE_PULL: 'on' }, dir(), o), new RegExp(`^Error: ${why}$`));
+    await assert.rejects(allowCore({ CHARTER_CORE_PULL: 'on' }, dir(), o), new RegExp(`^Error: ${why}$`));
     const d = dir();
-    const core = await pullCore({ CHARTER_CORE_PULL: 'shadow' }, d, o);
+    const core = await allowCore({ CHARTER_CORE_PULL: 'shadow' }, d, o);
     assert.ok(core);
     assert.ok(readFileSync(join(d, 'core-differs.json'), 'utf8').includes(why));
     core.stop();
   }
-  await assert.rejects(pullCore({ CHARTER_CORE_PULL: 'yes' }, dir()), /CHARTER_CORE_PULL must be off, shadow or on/);
+  await assert.rejects(allowCore({ CHARTER_CORE_PULL: 'yes' }, dir()), /CHARTER_CORE_PULL must be off, shadow or on/);
   // The grant fund's setting is not the biller's.
-  assert.equal(await pullCore({ CHARTER_CORE_GRANT: 'on' }, dir()), undefined);
-  const core = await pullCore({ CHARTER_CORE_PULL: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), answerMs: 10_000, waitMs: 10_000 });
+  assert.equal(await allowCore({ CHARTER_CORE_GRANT: 'on' }, dir()), undefined);
+  const core = await allowCore({ CHARTER_CORE_PULL: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), answerMs: 10_000, waitMs: 10_000 });
   assert.ok(core);
   core.stop();
 });
@@ -249,7 +249,7 @@ test('a setting that is on ahead of the binary stops the process; in shadow the 
 test('CHARTER_CORE_PULL off: no program, and an old core-state.json is removed so the ops check is quiet', async () => {
   const d = dir();
   writeFileSync(join(d, 'core-state.json'), '{"at":1,"blocked":0}');
-  assert.equal(await pullCore({}, d), undefined);
+  assert.equal(await allowCore({}, d), undefined);
   assert.equal(existsSync(join(d, 'core-state.json')), false);
 });
 

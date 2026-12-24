@@ -18,7 +18,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-# The proved program (core/README.md). Runs only with CHARTER_CORE_PULL=shadow or on.
+# The proved program (core/README.md). Runs only with CHARTER_CORE_PULL or CHARTER_CORE_REFUND shadow or on.
 COPY core/bin ./core/bin
 COPY package.json ./
 USER node

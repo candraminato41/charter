@@ -2,16 +2,18 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 mod Calls
+mod Fields
 mod Guarantee
 mod Lines
 mod Reading
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.job.crate.needs use
-    main-returns-goal, read_ask-returns-clause-means-goal, serve-needs, take_in-loop-byte-preserved-goal,
+    field-returns-goal, floor_of-returns-goal, main-returns-goal, read_ask-returns-clause-means-goal, serve-needs, take_in-loop-byte-preserved-goal,
     write_all-needs
 from Rattle.job.crate.proofs.Calls use
     empty_if_no_length, length-replicate, read_answers, was_read, was_written, write_answers
+from Rattle.job.crate.proofs.Fields use read_field
 from Rattle.job.crate.proofs.Lines use answer_clipped, clip_full, clip_more, held_append
 from Rattle.job.crate.proofs.Reading use reads_the_written
 from Rattle.job.specs use AllAnswered, IsWritten, Owes, Prompt, SameInput, answer, answers, held_after
@@ -122,3 +124,9 @@ main-returns known _ ends = rw (only_own ends) (elim known.match-serve.branch [
   | inl way ↦ record { plain = tt; io = inl (way.value-is, rw way.in-Ok.is at known.serve.ensures.io) }
   | inr way ↦ record { plain = tt; io = inr (way.value-is, rw way.in-Err.is at known.serve.ensures.io) }
 ])
+
+pub field-returns {𝓁} : field-returns-goal {𝓁}
+field-returns known = read_field known.args.numbers.now known.args.i _ known.element-numbers.is
+
+pub floor_of-returns {𝓁} : floor_of-returns-goal {𝓁}
+floor_of-returns known = grind_qf only (known.decide.ensures.decides, known.field.ensures.value, known.field-2.ensures.value, known.field-3.ensures.value, known.field-4.ensures.value, known.field-5.ensures.value, known.field-6.ensures.value, known.field-7.ensures.value, known.field-8.ensures.value, known.field-9.ensures.value, known.field-10.ensures.value, known.field-11.ensures.value)

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
 // The task which puts a rule in charge adds its kind here.
-const PROVED_KINDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const PROVED_KINDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 interface Check {
   id: string;
@@ -50,7 +50,7 @@ test('every says of a proved row contains "given the"', () => {
 
 test("the headlines of the pull, payout and deposit rows claim only what their contracts state", () => {
   const rule = (id: string) => checks.find((c) => c.id === id)!.rule;
-  for (const id of ['allowance-pull', 'referral-payout', 'host-deposit']) {
+  for (const id of ['allowance-pull', 'referral-payout', 'host-deposit', 'capital-at-risk', 'allowance-refund']) {
     assert.match(rule(id), /^For the numbers the program is sent, /, id);
     assert.doesNotMatch(rule(id), /never|one deposit/, id);
   }
@@ -65,8 +65,8 @@ test('state is one of proved, rattle, typescript, by_hand', () => {
   for (const c of checks) assert.ok(['proved', 'rattle', 'typescript', 'by_hand'].includes(c.state), `${c.id}: ${c.state}`);
 });
 
-test('kinds 1 to 10 each appear exactly once', () => {
-  for (let k = 1; k <= 10; k++) assert.equal(checks.filter((c) => c.kind === k).length, 1, `kind ${k}`);
+test('kinds 1 to 13 each appear exactly once', () => {
+  for (let k = 1; k <= 13; k++) assert.equal(checks.filter((c) => c.kind === k).length, 1, `kind ${k}`);
 });
 
 test('the proved kinds are exactly PROVED_KINDS', () => {

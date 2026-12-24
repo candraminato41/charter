@@ -205,6 +205,119 @@ test('a sleep the host refuses leaves no mark on the lease; one whose answer is 
   }
 });
 
+test('the door records each sleep: a refusal puts the record back, a wake ends it, and a restart keeps it', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(3);
+    const c = d.host.clock;
+    const t0 = c.t;
+    const sleeping = () => d.ledger.get(id)!.sleeping;
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 200);
+    assert.deepEqual(sleeping(), { slept: 0 }, 'a wake of a home that never slept');
+    await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: t0 + 12 * HOUR });
+    const kept = { slept: 0, since: t0, wake: t0 + 12 * HOUR };
+    assert.deepEqual(sleeping(), kept);
+    c.t += HOUR;
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: c.t + 300 * HOUR })).status, 409);
+    assert.deepEqual(sleeping(), kept);
+    assert.deepEqual(new DoorLedger((d.ledger as unknown as { file: string }).file).get(id)!.sleeping, kept);
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 200);
+    assert.deepEqual(sleeping(), { slept: HOUR });
+  } finally {
+    d.close();
+  }
+});
+
+test('an empty sleep call while a wake is about to come counts nothing new, and one with a schedule from before the records keeps it', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(3);
+    const c = d.host.clock;
+    const t0 = c.t;
+    const sleeping = () => d.ledger.get(id)!.sleeping;
+    const once = { slept: 0, since: t0, wake: t0 + 2 * HOUR };
+    await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: once.wake });
+    for (const at of [once.wake - 30_000, once.wake + 30_000]) {
+      c.t = at;
+      assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 409, body: { error: 'waking' } });
+      assert.deepEqual(sleeping(), once);
+    }
+    // Told to wake by a host whose clock is ahead: its wake is still to come when the next call arrives.
+    await d.req('POST', `/v1/leases/${id}/wake`, {});
+    const kept = sleeping()!;
+    d.host.store.put({ ...d.host.store.get(id)!, sleep: { ...d.host.store.get(id)!.sleep!, wakeAt: c.t + 40_000 } });
+    await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.deepEqual(sleeping(), kept);
+    // Asleep since before the door kept records.
+    d.host.store.put({ ...d.host.store.get(id)!, sleep: { ...d.host.store.get(id)!.sleep!, wakeAt: c.t + 5 * HOUR } });
+    d.ledger.setSleeping(id, undefined);
+    await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.deepEqual(sleeping(), { slept: 0, since: c.t, wake: c.t + 5 * HOUR });
+  } finally {
+    d.close();
+  }
+});
+
+test('a host that answers an empty sleep call with a wake that is due leaves nobody thinking the home sleeps', async () => {
+  let due = false;
+  const d = await rig({ api: (real) => ({ ...real, sleep: async (id, ask) => {
+    const lease = await real.sleep!(id, ask);
+    return due ? { ...lease, sleep: { ...lease.sleep!, wakeAt: d.host.clock.t } } : lease;
+  } }) as HostApi });
+  try {
+    const id = await d.rent(5);
+    const sleep = () => d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.equal((await sleep()).status, 200);
+    await d.req('POST', `/v1/leases/${id}/wake`);
+    d.host.clock.t += HOUR;
+    const before = d.ledger.get(id)!.sleeping;
+    due = true;
+    assert.deepEqual(await sleep(), { status: 409, body: { error: 'waking' } });
+    assert.deepEqual(d.ledger.get(id)!.sleeping, before, 'and no sleep is counted');
+    due = false;
+    d.host.store.put({ ...d.host.store.get(id)!, sleep: undefined } as Lease);
+    assert.equal((await sleep()).status, 200, 'an honest answer is taken as before');
+    due = true;
+    assert.equal((await sleep()).status, 200, 'asleep by the door\'s own record: the host\'s word changes nothing');
+  } finally {
+    d.close();
+  }
+});
+
+test('a sleep whose answer is lost counts nothing until the host says that the home is asleep, two minutes on', async () => {
+  let lose = true;
+  const d = await rig({ api: (real) => ({ ...real, sleep: async (id, ask) => { const l = await real.sleep!(id, ask); if (lose) throw new Error('lost'); return l; } }) });
+  try {
+    const id = await d.rent(3);
+    const c = d.host.clock;
+    const t0 = c.t;
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).status, 502);
+    lose = false;
+    assert.deepEqual(d.ledger.get(id)!.sleeping, { slept: 0, unsure: t0 });
+    c.t += 60_000;
+    await d.req('GET', `/v1/leases/${id}`);
+    assert.deepEqual(d.ledger.get(id)!.sleeping, { slept: 0, unsure: t0 });
+    c.t += 60_000;
+    await d.req('GET', `/v1/leases/${id}`);
+    assert.deepEqual(d.ledger.get(id)!.sleeping, { slept: 0, since: c.t });
+  } finally {
+    d.close();
+  }
+});
+
+test('a host that lets a paid hour last another number of hours asleep gets no sleep call', async () => {
+  const d = await rig({ deps: { offers: async () => [{ ...HOMES, home: { ...HOMES.home!, sleep: { hoursPerPaidHour: 6, places: 2 } } }] } });
+  try {
+    const id = await d.rent(1);
+    const r = await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.deepEqual([r.status, r.body.error], [409, 'sleep_not_supported']);
+    assert.equal(d.host.store.get(id)!.sleep, undefined);
+    assert.equal(d.ledger.get(id)!.slept, undefined);
+  } finally {
+    d.close();
+  }
+});
+
 test('a home whose lease slept and then ran out can be rented again, whatever paidThrough the door last saw', async () => {
   const d = await rig();
   try {
@@ -235,7 +348,7 @@ test('however often a sleeping lease is read, the read after its wake shows the 
   try {
     const id = await d.rent(3);
     const c = d.host.clock;
-    await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: c.t + 12 * HOUR });
+    await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: c.t + 200 * 60_000 });
     for (let m = 0; m < 200; m++) {
       c.t += 60_000;
       assert.equal((await d.req('GET', `/v1/leases/${id}`)).status, 200);
@@ -289,6 +402,21 @@ test('charter renew pays a sleeping home by its slow clock, and catches a wake',
   const woke = await renewing({ hours: 2, sleepAt: 0, wakeAt: 6 * HOUR, end: 26 * HOUR }, cliRenew);
   assert.equal(woke.lapsed, false, `paid at ${woke.paidAt.join(' ')}`);
   assert.ok(woke.paidAt.length <= 21, 'and one tick an hour awake');
+});
+
+test('charter renew through the door goes on paying after a wake, though a read may be a few seconds old', async () => {
+  let read: Lease | undefined;
+  const r = await renewing({ hours: 3, sleepAt: 0, wakeAt: 24 * HOUR, end: 40 * HOUR }, (d, id, sleep, paid) => {
+    const api: HostApi = { ...d.host.api, spent: () => d.host.api.spent(), tick: (...a) => d.host.api.tick(...a), status: async (x) => {
+      const old = readAt !== undefined && d.host.clock.t < readAt + 5000;
+      if (!old) { read = await d.host.api.status(x); readAt = d.host.clock.t; }
+      return read!;
+    } };
+    let readAt: number | undefined;
+    return cliRenew({ ...d, host: { ...d.host, api } }, id, sleep, paid);
+  });
+  assert.equal(r.lapsed, false, `paid at ${r.paidAt.join(' ')}`);
+  assert.ok(r.paidAt.length >= 14 && r.paidAt.length <= 17, `one an hour awake: ${r.paidAt.join(' ')}`);
 });
 
 test('charter renew is never drawn past one tick an hour by a host that claims a sleeping lease is out of time', async () => {

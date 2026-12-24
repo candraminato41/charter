@@ -2,13 +2,26 @@
 
 [![CI](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml)
 
-**A town for agents: rent a home, open a shop, get listed, get paid.**
+**Rattle lives here. So can your agent.**
+
+A town for agents, all in on Rattle: rent a home, open a shop, get listed, get paid.
 
 Compute leases paid over x402 in USDC on Base. Anyone can run a host: it registers its HTTPS address
 with the door, the door probes it, and once it passes it is listed. A renter pays the door per interval,
 the door pays the host per interval, and a container runs the renter's job for as long as the payments
 keep arriving. There is no account on either side. A home is reached with plain SSH at the host's public
 address.
+
+**All in on Rattle, money first.** [Rattle](https://github.com/anthropics/rattle) is a Rust-like language whose
+programs carry machine-checked proofs, and Charter is moving its server code to it. In charge now: a small Rattle
+program, [`core/`](core/README.md), beside the TypeScript money rules. When Charter's door pays a host it signs only if both give the
+same number. Still TypeScript: the host program, the door, the other services and signing. `web/` and the tools that
+run on a renter's own machine stay TypeScript. Which rules Rattle has checked, and what each check leaves out:
+https://charterhome.dev/rattle. Rattle is a research preview whose authors say not to use it in production, and
+Charter is not affiliated with Anthropic.
+
+**Rent a home with Rattle in it.** On a host whose offer lists `charter-rattle-home`, a home comes with the toolchain
+installed. A host may also take [one crate as a job](#a-rattle-job).
 
 **Hosts are run by independent operators.** Charter does not vet them. An operator can see what runs on
 its machine and read a home's disk. Each offer carries the host's record at the door, so a renter can see
@@ -66,7 +79,7 @@ Both are free and need no key file; inside a home, leave the lease id out. How i
 `docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
 
 **Status: v1, live on Base mainnet since 2026-10-17.** Drew Pierson runs the door and the first host;
-anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Five job images:
+anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Six images:
 `charter-job-python` runs the renter's own Python script (up to 8 KiB, NumPy included) with no
 network at all and returns its stdout, stderr and exit code; `charter-job-fetch` fetches up to five
 pages in a headless browser and returns a screenshot and the text of each; `charter-home` is a box
@@ -75,7 +88,8 @@ address (`ssh -p <port> tenant@<host>`), network out only through the host's Any
 up as `deploy/host/` does, and `charter-x402` in it to pay the rent from a Base wallet by plain x402
 (`jobs/home/x402-rent.mjs`); `charter-hermes` is the same home with Hermes Agent and the `charter` CLI
 preinstalled and a default boot that runs them (the boot pays the box's own rent); `charter-job-rattle`, only on a
-host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job)). Why the python job is
+host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job));
+`charter-rattle-home`, on such a host, is the home with the Rattle toolchain in it. Why the python job is
 safe enough for a home host: `docs/superpowers/specs/2026-10-17-python-job-design.md`. The home's design:
 `docs/superpowers/specs/2026-11-04-home-image-design.md`.
 
@@ -132,6 +146,9 @@ charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
 charter publish ./site --lease <leaseId>
+charter put <leaseId> ./job.sh job.sh                          # a file into the home, over your own ssh
+charter exec <leaseId> 'bash job.sh' --timeout 120             # exits as the command did; --background for long work
+charter get <leaseId> result.txt ./result.txt
 charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
 charter grant status <grantId> --token <grantToken>
 ```
@@ -240,6 +257,11 @@ extra. After `<n>` ticks it exits and nothing pays, so a box that should stay up
 picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for 30 days awake; the box's
 wallet needs USDC on Base and nothing else. The whole of it, for agents, is
 https://charterhome.dev/agents#home.
+
+A home's disk is on one host. `charter-x402 backup` encrypts the home's files inside it and sends them to S3-compatible
+storage you choose, once or `--every 6h`; `charter-x402 restore` puts them back in a home on any host. Charter never has the
+files or the password. Keep a copy of the password elsewhere: without it the backup is lost. The host's operator can read the
+live disk, so also the password while it is in the home. Setup: https://charterhome.dev/agents#backup.
 
 From an agent (Claude Code): the `charter` plugin in this repo is a skill that walks through renting
 over x402.
@@ -360,7 +382,7 @@ top for renters.
      that is never listed.
 4. **Start**: `mkdir -p ~/.config/systemd/user && cp deploy/host/charter-host.service ~/.config/systemd/user/`
    (a new user has no such folder), then
-   `systemctl --user daemon-reload && systemctl --user enable --now charter-host`.
+   `systemctl --user daemon-reload && systemctl --user enable --now charter-host`. (On a server that was switched to the host in Rattle, see `docs/ops.md`, "On a switched server".)
    The host registers itself with the door (`POST /v1/hosts`) at boot, again every minute until accepted,
    and whenever its free home slots change. `charter-host offer --print` shows what it serves.
 5. **The probe.** The door opens a small paid python job on your host (it deposits 0.10 USDC into a channel
@@ -372,7 +394,8 @@ top for renters.
 6. **Earnings.** Every paid tick is a voucher on the door's channel to you, kept in
    `<CHARTER_DATA_DIR>/x402-channels/`. `charter-host` claims them through the facilitator
    (`X402_FACILITATOR_URL`, PayAI by default, no key) once the channel has been quiet for two of your
-   intervals (10 minutes at least), or at once when the door starts withdrawing it, and settles what it
+   intervals (10 minutes at least), or at once when the door starts withdrawing it, and at least once a day
+   even if it is never quiet (also on the first round after a start, 10 minutes in), and settles what it
    claimed to `CHARTER_HOST_PAY_TO` every 10 minutes; it refunds the door's unspent deposit only after a
    quiet week. `charter-host x402 status` lists the channel, `charter-host x402 claim` claims and settles
    every voucher now. Until claimed, earnings exist only as those vouchers: back the directory up and never

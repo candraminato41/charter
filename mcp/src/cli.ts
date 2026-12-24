@@ -18,8 +18,22 @@ export const USAGE = `usage:
                                                 Rattle reported and the program's output. --unproved skips the proof
   charter-mcp fetch <url> [url ...] [--wait N] [--referral <0x address>]
                                                 PAID, one interval: load up to five pages, print their text
-  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes | charter-rattle-home] [--referral <0x address>]
-                                                PAID, one interval: open a Linux home with these SSH public keys
+  charter-mcp rent-home <keys.pub | --charter-key> [--image charter-home | charter-hermes | charter-rattle-home] [--referral <0x address>]
+                                                PAID, one interval: open a Linux home with these SSH public keys, or
+                                                with --charter-key the key kept in ~/.charter/home_ed25519,
+                                                made when there is none
+  charter-mcp exec <leaseId> '<command>' [--timeout N | --background]
+                                                free: run a command in your home, print its output and exit code. It is
+                                                stopped after N seconds (1 to 240, default 40); --background prints a
+                                                job id at once. Exits 1 when the command did not end with 0
+  charter-mcp exec <leaseId> --job <id>         free: a background job's output so far and its exit code
+  charter-mcp put <leaseId> <file | -> <path in the home> [--executable]
+                                                free: copy one file into your home (20 MiB at most; - is stdin, text)
+  charter-mcp get <leaseId> <path in the home> [<file>] [--overwrite]
+                                                free: copy one file out, to <file> or as text
+                                                exec, put and get also take --root, --identity <ssh private key file>
+                                                and --accept-host-key <fingerprint>. The host's operator can read
+                                                everything sent
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
   charter-mcp extend <leaseId> <hours>          PAID, one interval each: pay the next 1 to 24 intervals
@@ -39,7 +53,7 @@ One interval is an hour; hosts set their own price (see offers). --wait is 10 to
 still running then prints its leaseId, and \`lease\` collects the output for free. Hosts are run by
 independent operators, not vetted by Charter.
 Environment: CHARTER_MAX_USDC_PER_HOUR (0.02), CHARTER_MAX_USDC_PER_DAY (0.50), CHARTER_MCP_KEY_FILE,
-CHARTER_MCP_NO_NEW_KEY, CHARTER_MCP_SPEND_FILE, CHARTER_BASE_RPC, CHARTER_DOOR_URL.
+CHARTER_MCP_NO_NEW_KEY, CHARTER_MCP_SPEND_FILE, CHARTER_SSH_KEY_FILE, CHARTER_BASE_RPC, CHARTER_DOOR_URL.
 Pitching is free and a model judges it; ask your operator first. Every decision is public at /grants on the door.
 Keep the grantToken a pitch prints: it is the only way to read your lease id.
 Docs: https://charterhome.dev/agents`;
@@ -128,6 +142,15 @@ function referralOf(flags: Record<string, string>): string | undefined {
   }
 }
 
+/** What exec, put and get all take. */
+const HOME_FLAGS = ['identity', 'accept-host-key'];
+const homeOpts = (flags: Record<string, string>) => ({
+  person: true,
+  ...(flags.root ? { user: 'root' as const } : {}),
+  ...(flags.identity !== undefined ? { identity: flags.identity } : {}),
+  ...(flags['accept-host-key'] !== undefined ? { acceptHostKey: flags['accept-host-key'] } : {}),
+});
+
 export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
   const [cmd, ...args] = argv;
   const ok = (o: unknown): CliResult => ({ code: 0, out: JSON.stringify(o, null, 2) });
@@ -163,15 +186,41 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         return ok(await io.actions().fetchPages(rest, wait, referral));
       }
       case 'rent-home': {
-        const { rest, flags } = parse(args, ['image', 'referral']);
-        if (rest.length !== 1) throw new UsageError('rent-home takes one file of SSH public keys, one a line');
+        const { rest, flags } = parse(args, ['image', 'referral'], ['charter-key']);
+        if (rest.length !== (flags['charter-key'] ? 0 : 1)) throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
         const referral = referralOf(flags);
+        if (rest.length === 0) return ok(await io.actions().rentHome(undefined, flags.image, referral));
         const keys = io
           .readFile(rest[0]!)
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
         return ok(await io.actions().rentHome(keys, flags.image, referral));
+      }
+      case 'exec': {
+        const { rest, flags } = parse(args, ['timeout', 'job', ...HOME_FLAGS], ['background', 'root']);
+        const [leaseId, command] = rest;
+        if (leaseId === undefined || rest.length > 2 || (command === undefined) === (flags.job === undefined)) throw new UsageError("exec takes a leaseId and one command in quotes, or a leaseId and --job <id>");
+        if (flags.timeout !== undefined && !/^[1-9]\d{0,2}$/.test(flags.timeout)) throw new UsageError('--timeout takes a whole number of seconds, 1 to 240');
+        const r = (await io.actions().homeExec(leaseId, {
+          ...(command !== undefined ? { command } : { job: flags.job! }),
+          ...(flags.timeout !== undefined ? { timeoutSeconds: Number(flags.timeout) } : {}),
+          ...(flags.background ? { background: true } : {}),
+          ...homeOpts(flags),
+        })) as { exitCode?: number | null; state?: string };
+        // So `exec … && next` does not go on after a command that failed. The answer is printed all the same.
+        return { ...ok(r), code: r.state === 'running' || r.exitCode === 0 ? 0 : 1 };
+      }
+      case 'put': {
+        const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
+        if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
+        const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
+        return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
+      }
+      case 'get': {
+        const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
+        if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
         const { rest } = parse(args, []);

@@ -4,9 +4,9 @@
 //! timeout stays inside the day's cap (src/rules/timeout.rt), kinds 5 and 6 the grant fund's day cap and commitment
 //! (src/rules/grant.rt), kind 7 how much the allowance biller pulls (src/rules/pull.rt), kind 8 what one referral payout may
 //! send (src/rules/payout.rt), kind 9 the daily sweep (src/rules/sweep.rt), kind 10 a host's paid time
-//! (src/rules/paid.rt). It reads questions from its input,
-//! a line each, and
-//! writes the answers to its output. It does nothing else, apart from
+//! (src/rules/paid.rt), kind 11 what the door has at risk with its hosts (src/rules/risk.rt), kind 12 the refund of an ended
+//! allowance (src/rules/refund.rt), kind 13 the paid time a payer is shown (src/rules/floor.rt). It reads questions from its
+//! input, a line each, and writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
 //! The promises are the contracts below and what they cite in specs/.
@@ -29,6 +29,9 @@ use rules::pull;
 use rules::payout;
 use rules::sweep;
 use rules::paid;
+use rules::risk;
+use rules::refund;
+use rules::floor;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -160,6 +163,37 @@ pub enum Credited {
     UntilBig,
 }
 
+/// The answer to a question of kind 11.
+#[derive(Clone, Copy)]
+pub enum Risked {
+    /// What is at risk with the hosts counted so far: this number and no other.
+    Risk(u64),
+    /// The total is over 64 bits.
+    RiskBig,
+}
+
+/// The answer to a question of kind 12.
+#[derive(Clone, Copy)]
+pub enum Refunded {
+    /// The amount to send back: this number and no other.
+    Refund(u64),
+    /// The permission can still be pulled from.
+    StillOpen,
+    /// A refund was sent whose outcome is not known.
+    AlreadySent,
+    /// There is no credit.
+    NoCredit,
+}
+
+/// The answer to a question of kind 13.
+#[derive(Clone, Copy)]
+pub enum Shown {
+    /// The paid time to show: this number and no other.
+    Show(u64),
+    /// What the paid ticks bought, or the time it ends, is over 64 bits.
+    ShowBig,
+}
+
 /// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
 #[total]
 fn read_ask(line: &[u8]) -> Option<Ask>
@@ -289,6 +323,12 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
                 answer_sweep(line, out);
             } else if kind == 10 {
                 answer_paid(line, out);
+            } else if kind == 11 {
+                answer_risk(line, out);
+            } else if kind == 12 {
+                answer_refund(line, out);
+            } else if kind == 13 {
+                answer_floor(line, out);
             } else {
                 unreadable(out);
             }
@@ -579,6 +619,111 @@ fn answer_paid(line: &[u8], out: &mut Vec<u8>)
         }
         Credited::NoRate => out.extend_from_slice(b"no rate"),
         Credited::UntilBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 11.
+#[total]
+fn answer_risk(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_risk (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() < 3 || nums[0] != 11 {
+        unreadable(out);
+        return;
+    }
+    let (head, pairs) = nums.as_slice().split_at(3);
+    if pairs.len() % 2 != 0 {
+        unreadable(out);
+        return;
+    }
+    out.extend_from_slice(b"11 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match risk::decide(head[2], pairs) {
+        Risked::Risk(total) => {
+            out.extend_from_slice(b"risk ");
+            put_number(out, total);
+        }
+        Risked::RiskBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 12.
+#[total]
+fn answer_refund(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_refund (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 12 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"12 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match refund::decide(head[2], head[3], head[4]) {
+        Refunded::Refund(amount) => {
+            out.extend_from_slice(b"refund ");
+            put_number(out, amount);
+        }
+        Refunded::StillOpen => out.extend_from_slice(b"no open"),
+        Refunded::AlreadySent => out.extend_from_slice(b"no sent"),
+        Refunded::NoCredit => out.extend_from_slice(b"no nothing"),
+    }
+    out.push(b'\n');
+}
+
+/// One number of a line.
+#[total]
+fn field(numbers: &[u64], i: usize) -> u64
+    requires inside { i < length numbers.now }
+    ensures { result ≡ specs.field numbers.now i }
+{
+    numbers[i]
+}
+
+/// Kind 13's rule, asked with the numbers of its line.
+#[total]
+fn floor_of(numbers: &[u64]) -> Shown
+    requires many { length numbers.now ≡ 13 }
+    ensures { result ≡ specs.floor_of numbers.now }
+{
+    floor::decide(field(numbers, 2), field(numbers, 3), field(numbers, 4), field(numbers, 5), field(numbers, 6), field(numbers, 7), field(numbers, 8), field(numbers, 9), field(numbers, 10), field(numbers, 11), field(numbers, 12))
+}
+
+/// Adds the answer to a line of kind 13.
+#[total]
+fn answer_floor(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_floor (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 13 || nums[0] != 13 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(2);
+    out.extend_from_slice(b"13 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match floor_of(nums.as_slice()) {
+        Shown::Show(until) => {
+            out.extend_from_slice(b"show ");
+            put_number(out, until);
+        }
+        Shown::ShowBig => out.extend_from_slice(b"no too_big"),
     }
     out.push(b'\n');
 }

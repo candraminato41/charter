@@ -6,10 +6,11 @@ import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
-import type { CapitalBook } from './capital.js';
+import type { AtRisk, CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
 import type { DepositFor, DepositRuling } from './host-http.js';
 import { depositVerdict } from './deposit-rule.js';
+import { atRisk, type HostRisk } from './risk-rule.js';
 import { utcDay, type DoorLease } from './ledger.js';
 import { errorReason } from './redact.js';
 import { blockedAddress } from './safe-fetch.js';
@@ -405,7 +406,7 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function capitalAllocator(o: {
   registry: HostRegistry;
-  locked: (hostId: string) => bigint;
+  locked: AtRisk;
   probeDeposit: bigint;
   hostDeposit: bigint;
   probeCap: bigint;
@@ -418,11 +419,14 @@ export function capitalAllocator(o: {
     const r = o.registry.get(hostId);
     if (!r || r.state === 'dropped') return undefined;
     const proven = isProven(r);
-    let tier = 0n;
-    for (const h of o.registry.all()) if (isProven(h) === proven) tier += o.locked(h.hostId);
+    // Each host's numbers are read once, so the totals and what kind 11 is asked about them (src/door/risk-rule.ts) are one.
+    const read = (id: string): HostRisk => o.locked.parts?.(id) ?? { deposited: o.locked(id), charged: 0n };
+    const host = read(hostId);
+    const standing = o.registry.all().filter((h) => isProven(h) === proven).map((h) => (h.hostId === hostId ? host : read(h.hostId)));
+    const tier = standing.reduce((sum, h) => sum + atRisk(h), 0n);
     const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.largeHosts?.has(hostId) ? o.hostDeposit : o.probeDeposit, o.probeCap];
-    const question = { deposit, cap, tier, locked: o.locked(hostId) };
-    return { question, answer: depositVerdict(question) };
+    const question = { deposit, cap, tier, locked: atRisk(host) };
+    return { question, answer: depositVerdict(question), risk: { host, standing, locked: question.locked, tier } };
   };
   return Object.assign((hostId: string): bigint | 'over_cap' => {
     const a = ruling(hostId)?.answer;

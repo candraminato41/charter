@@ -109,9 +109,10 @@ export class ServiceCore {
   /**
    * The service's own rule answered `ours` (`allows` when it lets money move). Off: `allows`. Shadow: asks, does not wait,
    * and returns `allows`. On: true only when `allows` and the program says the same; a refusal of the service's own is
-   * false and asked of nobody. With no yes the state file is told `why`. Never throws.
+   * false and asked of nobody. With no yes the state file is told `why`, under
+   * the headline `what` (the service's own `held` unless said). Never throws.
    */
-  async ruled(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, allows: boolean, why: string): Promise<boolean> {
+  async ruled(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, allows: boolean, why: string, what?: string): Promise<boolean> {
     const mode = this.mode(rule);
     if (mode === 'off') return allows;
     // A number no line can carry is the service's own `no too_big`: there is nothing to ask.
@@ -129,17 +130,17 @@ export class ServiceCore {
     }
     if (!allows) return false;
     if (askable && (await this.client.decide(rule, who, fields, ours)) && !this.unfit) return true;
-    this.held(why);
+    this.held(why, what);
     return false;
   }
 
   /** In charge: something was held back for want of a yes. The state file says so. */
-  private held(why: string): void {
+  private held(why: string, what = this.o.held): void {
     if (!this.charge) return;
     this.state.blocked++;
     this.state.blockedAt = Date.now();
     this.state.why = why;
-    this.state.what = this.o.held;
+    this.state.what = what;
     this.writeState();
   }
 

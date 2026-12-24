@@ -227,7 +227,7 @@ export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job):
   return pickFitOffer(r.body, job, d.maxHour);
 }
 
-function needWallet(d: Deps): NonNullable<Deps['pay']> {
+export function needWallet(d: Deps): NonNullable<Deps['pay']> {
   if (!d.pay) throw new Error('this server has no wallet key, so the paid tools are off. Call charter_wallet to see why.');
   return d.pay;
 }

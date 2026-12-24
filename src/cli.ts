@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isAddress } from 'viem';
@@ -12,6 +14,7 @@ import { readCrate, type Crate } from './rattle-dir.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
 import { tickLeadMs } from './lease.js';
 import { asleep, parseSleep, type SleepRequest } from './sleep.js';
+import { checkJob, getFile, homeProblem, putFile, runCommand, startJob, type HomeAt, type HomeSsh, type JobResult, type UseOpts } from './home-ssh.js';
 import { publishIo, publishSite, SITE_DIR, type Published, type PublishTarget } from './publish.js';
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
@@ -29,6 +32,10 @@ const USAGE = `usage:
   charter sleep [<leaseId>] [--wake-in <time> | --wake-at <ISO time>] [--every <time> --awake <time>] [--door <url>] [--json]
   charter wake [<leaseId>] [--door <url>] [--json]
   charter publish <folder> --lease <id> [--identity <ssh private key file>] [--door <url>] [--json]
+  charter exec <leaseId> '<command>' [--timeout <seconds> | --background] [--root] [--identity <ssh private key file>] [--accept-host-key <fingerprint>] [--door <url>] [--json]
+  charter exec <leaseId> --job <id> [the same options]
+  charter put <leaseId> <file> <path in the home> [--executable] [the same options]
+  charter get <leaseId> <path in the home> <file> [--overwrite] [the same options]
   charter referral <address> [--door <url>] [--json]
   charter grant pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image <home image>] [--link <https url>] [--door <url>] [--json]
   charter grant status <grantId> --token <grantToken> [--door <url>] [--json]
@@ -50,6 +57,11 @@ sleep stops a home, keeps its disk and port, and makes one paid hour last 12; a 
 publish puts a folder of static files on a home's web address over ssh and prints the address; it replaces what was
   published before (~/charter-public in the home), leaves out hidden files, and refuses symlinks; 20 MiB and 1000 files
   at most. It is free and needs no key file, only an ssh key the home was opened with
+exec runs one command in a home and prints its output; it exits with the command's own code, or 124 when the time ran out
+  (1 to 240 seconds, default 40). --background prints a job id at once, and --job prints that job's output so far.
+  put and get copy one file (20 MiB at most) into or out of a home. All three are free and need no key file, only an ssh
+  key the home was opened with. The home's host key is remembered in ~/.charter/known_homes, and a changed one stops the
+  call. The host's operator can read everything sent
 grant pitch pitches the grant fund for a home (30 days, paid by the fund) and grant status reads your own grant back;
   both are free and need no key file. pitch prints a grant token: keep it, it is the only way to read your lease id later`;
 
@@ -65,6 +77,8 @@ export interface CliDeps {
   client: (o: { doorUrl: string; key?: `0x${string}`; maxTickMicro: Micro }) => Promise<DoorClient>;
   /** Sends a folder to a home (publish.ts). A seam for tests. */
   publish: (dir: string, to: PublishTarget, identity?: string) => Promise<Published>;
+  /** This machine's side of exec, put and get: its folders and its ssh. A seam for tests. */
+  home: Pick<HomeSsh, 'dir' | 'userHome' | 'spawn'>;
 }
 
 const defaultDeps: CliDeps = {
@@ -74,6 +88,7 @@ const defaultDeps: CliDeps = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   client: (o) => doorClient(o),
   publish: (dir, to, identity) => publishSite(publishIo, dir, to, identity),
+  home: { dir: join(homedir(), '.charter'), userHome: homedir() },
 };
 
 class UsageError extends Error {}
@@ -701,6 +716,73 @@ async function publishCommand(rest: string[], env: Env, d: CliDeps): Promise<num
   return 0;
 }
 
+const HOME_WORDS = { wake: 'charter wake', lease: 'charter status', rent: 'charter rent --home', extend: 'charter renew' };
+
+/** `charter exec`, `put` and `get`: a home used over this machine's own ssh (home-ssh.ts). Free, no payment key. */
+async function homeCommand(what: 'exec' | 'put' | 'get', rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const text = { type: 'string' } as const;
+  const flag = { type: 'boolean' } as const;
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: {
+      door: text, json: flag, identity: text, root: flag, 'accept-host-key': text,
+      ...(what === 'exec' ? { timeout: text, background: flag, job: text } : what === 'put' ? { executable: flag } : { overwrite: flag }),
+    },
+    allowPositionals: true,
+    strict: true,
+  }) as { values: Record<string, string | boolean | undefined>; positionals: string[] };
+  const str = (name: string): string | undefined => values[name] as string | undefined;
+  const [leaseId, a, b] = positionals;
+  const job = str('job');
+  if (what === 'exec' && (!leaseId || positionals.length > 2 || (a === undefined) === (job === undefined))) throw new UsageError("exec takes a <leaseId> and one command in quotes, or a <leaseId> and --job <id>");
+  if (what !== 'exec' && positionals.length !== 3) throw new UsageError(what === 'put' ? 'put takes <leaseId> <file> <path in the home>' : 'get takes <leaseId> <path in the home> <file>');
+  if (what === 'exec' && str('timeout') !== undefined && (job !== undefined || values.background)) throw new UsageError('--timeout is for a command that is waited for, not for a background job');
+  if (job !== undefined && values.background) throw new UsageError('--background goes with a command, not with --job');
+  const timeoutSeconds = str('timeout') === undefined ? undefined : positiveInt(str('timeout'), '--timeout');
+
+  const c = await d.client({ doorUrl: doorUrl(str('door'), env), maxTickMicro: maxTick(env) });
+  const { lease } = (await read(c, leasePath(leaseId!))) as { lease: Lease };
+  const access = validAccess(lease.access);
+  const problem = homeProblem(
+    {
+      state: lease.state,
+      ...(asleep(lease) ? { asleep: { wakeAt: lease.sleep!.wakeAt === undefined ? null : new Date(lease.sleep!.wakeAt).toISOString() } } : {}),
+      ...(access ? { ssh: ONION.test(access.ssh.host) ? 'onion' : 'plain' } : {}),
+    },
+    HOME_WORDS,
+  );
+  if (problem) throw new Error(problem);
+  const at: HomeAt = { leaseId: leaseId!, host: access!.ssh.host, port: access!.ssh.port };
+  const wallet = env.CHARTER_KEY_FILE?.trim();
+  const h: HomeSsh = { ...d.home, ...(wallet ? { secrets: [wallet] } : {}), ...(str('identity') !== undefined ? { identity: str('identity')! } : {}) };
+  const use: UseOpts = { ...(values.root ? { user: 'root' } : {}), ...(str('accept-host-key') !== undefined ? { acceptHostKey: str('accept-host-key')! } : {}) };
+
+  if (what !== 'exec') {
+    const r = what === 'put' ? await putFile(h, at, { localPath: a!, path: b!, ...(values.executable ? { executable: true } : {}) }, use) : await getFile(h, at, { path: a!, localPath: b!, ...(values.overwrite ? { overwrite: true } : {}) }, use);
+    if (r.hostKey.note) d.err(r.hostKey.note);
+    d.out(values.json ? JSON.stringify(r) : `${r.bytes} bytes to ${plain('path' in r ? r.path : r.savedTo!)}`);
+    return 0;
+  }
+  if (values.background) {
+    const r = await startJob(h, at, a!, use);
+    if (r.hostKey.note) d.err(r.hostKey.note);
+    d.out(values.json ? JSON.stringify(r) : r.job);
+    return 0;
+  }
+  const r: Omit<JobResult, 'state'> & { state?: JobResult['state']; timedOut?: true } = job !== undefined ? await checkJob(h, at, job, use) : await runCommand(h, at, a!, { ...use, ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}) });
+  if (r.hostKey.note) d.err(r.hostKey.note);
+  if (values.json) d.out(JSON.stringify(r));
+  else {
+    // The printer ends each line itself.
+    if (r.stdout !== '') d.out(plain(r.stdout).replace(/\n$/, ''));
+    if (r.stderr !== '') d.err(plain(r.stderr).replace(/\n$/, ''));
+    if (r.timedOut) d.err('the time limit ran out and the command was stopped; for longer work use --background');
+    if (r.state === 'running') d.err('the job is still running');
+    if (r.state === 'stopped') d.err('the job ended with no exit code: the home slept or restarted, or something killed it');
+  }
+  return r.timedOut ? 124 : (r.exitCode ?? (r.state === 'running' ? 0 : 1));
+}
+
 /** What GET /v1/referrals/<address> answers: amounts are micro-USDC strings, payouts newest first. */
 interface ReferralAnswer {
   address: string;
@@ -942,6 +1024,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'status') return await statusCommand(rest, env, d);
     if (cmd === 'sleep' || cmd === 'wake') return await sleepCommand(cmd, rest, env, d);
     if (cmd === 'publish') return await publishCommand(rest, env, d);
+    if (cmd === 'exec' || cmd === 'put' || cmd === 'get') return await homeCommand(cmd, rest, env, d);
     if (cmd === 'referral') return await referralCommand(rest, env, d);
     if (cmd === 'grant') return await grantCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);

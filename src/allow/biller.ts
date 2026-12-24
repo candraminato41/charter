@@ -13,6 +13,7 @@ import { MAX_TICK_MICRO, tickDue } from '../fund/paymaster.js';
 import { NotSent, Unencodable, type Chain } from './chain.js';
 import type { AllowEntry, AllowState, Ending } from './state.js';
 import type { ServiceCore } from '../core/service.js';
+import { REFUND, REFUND_HELD, refundAnswerText, refundFields, refundVerdict } from './refund-rule.js';
 import { PULL, pullAnswerText, pullFields, pullVerdict } from './pull-rule.js';
 
 /** A pull is at most this many ticks, less the credit already held. */
@@ -88,6 +89,8 @@ export interface BillerDeps {
    * charter-core, asked kind 7 as CHARTER_CORE_PULL says (src/core/service.ts). Absent while it is off: the biller's own
    * rule decides alone. In shadow it still decides. On, nothing is pulled without its yes to the biller's own amount; with
    * none the hold ends no allowance (LAPSE_END_MS still runs), the problem is `core`, and the next cycle tries again.
+   * And kind 12, as CHARTER_CORE_REFUND says: on, no refund is sent without its yes to the biller's own amount. With none the
+   * end stays decided and unfinished, the problem is `core`, and the next cycle asks again.
    */
   core?: Pick<ServiceCore, 'ruled'>;
 }
@@ -454,14 +457,22 @@ class One {
         `allowance ${this.id}: a refund of ${r.micro} micro-USDC to ${r.to} sent at ${new Date(r.at).toISOString()} got no answer and is not sent again. Drew: check the chain for a USDC transfer from the biller to ${r.to}, then run \`${CMD} resolve-refund ${this.id} sent|unsent|abandon\` (docs/ops.md, Allowances); the allowance does not end until then.`,
       );
     }
-    if (!st.isRevoked && !st.isExpired) {
+    let closed = st.isRevoked || st.isExpired;
+    if (!closed) {
       // Revoked first (mined before this goes on), so nothing more can be spent; then whatever the chain
       // shows was spent is booked, so the refund is exactly what left the account and was not paid out.
       await this.d.chain.revoke(this.p);
+      closed = true;
       this.book(await this.d.chain.status(this.p));
     }
-    const credit = this.credit;
-    if (credit > 0n) {
+    const question = { credit: this.credit, closed, sent: this.e.refundInFlight !== undefined };
+    const ours = refundVerdict(question);
+    if ('refund' in ours) {
+      const credit = ours.refund;
+      const why = `charter-core gave no yes to a refund of ${credit} micro-USDC for allowance ${short(this.id)}`;
+      if (this.d.core && !(await this.d.core.ruled(REFUND, `allowance ${short(this.id)}`, refundFields(question), refundAnswerText(ours), true, why, REFUND_HELD))) {
+        return this.problem('core', `allowance ${short(this.id)}: charter-core gave no yes to ${refundAnswerText(ours)}; not sent, the end waits for it, tried again next cycle (docs/ops.md, "charter-core in charge")`);
+      }
       const to = this.p.permission.account;
       this.e.refundInFlight = { to, micro: credit.toString(), at: this.t };
       this.save();
@@ -478,6 +489,8 @@ class One {
       this.e.creditMicro = '0';
       delete this.e.refundInFlight;
       this.save();
+    } else if (ours.no !== 'nothing') {
+      throw new Error(`no refund: ${refundAnswerText(ours)}`);
     }
     // The door's record may have moved since the end was decided: `refused` is only a move from `approved`,
     // and `approved -> ended` goes through `stopping` (R1).

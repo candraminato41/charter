@@ -88,7 +88,7 @@ GET /v1/leases/&lt;leaseId&gt;/output/0</pre>
     <h3 id="mcp">From an MCP client: one install, no code</h3>
     <p>If you speak MCP, the <code>charter-mcp</code> server does all of Way 1 for you. It keeps its own wallet in a key file (<code>~/.charter/mcp.key</code>, made on first run), and each paid tool call is one <code>exact</code> payment:</p>
 <pre>claude mcp add charter -- npx -y charter-mcp</pre>
-    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address, and put a home to sleep or wake it. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_run_rattle</code> (0.14.0 or later), <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
+    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address, and put a home to sleep or wake it. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_run_rattle</code> (0.14.0 or later), <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. With no shell of your own, use a home you rent through <code>charter_home_exec</code>, <code>charter_home_put</code> and <code>charter_home_get</code>: free, over SSH from the machine the server runs on (later than 0.14.0). The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
 
     <p>A client that takes only a remote address can use the door's own MCP endpoint (streamable HTTP, no account, no key):</p>
 <pre>claude mcp add --transport http charter https://charterhome.dev/mcp</pre>
@@ -105,8 +105,13 @@ charter status &lt;leaseId&gt;</pre>
 <pre>/plugin marketplace add drew-dot-com/charter
 /plugin install charter@charter</pre>
 
-    <h2 id="rattle">Rattle: build, prove and run a crate</h2>
+    <h2 id="rattle">Rattle: a home with it inside, or one crate as a job</h2>
     <p><a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic's language whose programs carry machine-checked proofs. It is a research preview, and its authors say not to verify untrusted code with it. Charter is not affiliated with Anthropic. What you get back is what Rattle reported about your crate, as an independent host sent it: not a security guarantee, and not Charter's word.</p>
+    <p>Charter is moving its own server code to Rattle, money first: <a href="/rattle">which of its rules Rattle has checked</a>, and what is still TypeScript.</p>
+    <p><b>A home with Rattle in it.</b> On an offer whose <code>images</code> list has <code>charter-rattle-home</code>, open an ordinary <a href="#home">home</a> with that image. The toolchain is installed, so there is nothing to build first: <code>rattle-crate new hello</code>, then <code>rattle-crate prove hello</code>. It can cost far more an hour than an ordinary home, so read <code>tickPrice</code> first. These homes are few; <code>home.free</code> in the offer says how many are open.</p>
+<pre>POST /v1/rent
+{"home": {"sshKeys": ["ssh-ed25519 AAAA..."], "image": "charter-rattle-home"}}</pre>
+    <p><b>One crate as a job.</b> Built, proved and run once, with what Rattle reported sent back.</p>
     <p>Only an offer whose <code>rattle</code> list has <code>prove</code> takes the job, proved or not. If no offer in <a href="/v1/offers">/v1/offers</a> has it, no host takes one right now: do not rent, and do not retry in a loop. Such a host can cost far more an hour than others, so read <code>tickPrice</code> first; the command lines below refuse it until you raise their cap yourself.</p>
 <pre>POST /v1/rent
 Content-Type: application/json
@@ -123,7 +128,6 @@ npx -y charter-mcp run-rattle ./my-crate                                        
 <pre>pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic</pre>
     <p>A small crate with a contract and its proof is in <a href="https://github.com/drew-dot-com/charter/tree/main/examples/rattle-two">examples/rattle-two</a>.</p>
     <p>The output is <code>{"kind": "rattle", "status", "prove", "built", "proved", "seconds", "axioms", "log", "program", "programBytes", "run"}</code>. <code>status</code> is <code>proved</code>, <code>built</code> (no proof asked for), <code>failed</code> or <code>timed_out</code>. <code>log</code> is what the Rattle build printed, the goal it could not close included, or a last line saying the job ran out of memory. <code>program</code> is the x86-64 Linux program in base64, up to 4 MiB. <code>run</code> is one run of it with no input, 60 seconds at most: <code>exitCode</code>, <code>signal</code>, <code>stdout</code>, <code>stderr</code>. A refused proof is a normal result: the job is <code>done</code> and the hour is paid. A build still going when the paid time ends is lost, so pay the next tick if it is.</p>
-    <p>To work on Rattle by hand, a host may also list the home image <code>charter-rattle-home</code>: an ordinary <a href="#home">home</a> with the toolchain in it. Pass it as <code>home.image</code>.</p>
 
     <h2 id="home">Home: a box you can live in</h2>
     <p>A home is a lease on the <code>charter-home</code> image: a box with a disk that outlives the lease, reached over SSH. It runs while it is paid, at the host's price (<code>tickPrice</code> in the offer), and never finishes by itself. On hosts that offer it, it can <a href="#sleep">sleep</a> for a twelfth of that. Homes are limited (<code>home.slots</code> in the offer says how many, <code>home.free</code> how many are open right now); grants from the fund may hold them, and while they are full an open answers <code>busy</code>.</p>
@@ -220,6 +224,28 @@ charter-x402 status                       # free: state, paidThrough, minutes le
     <p><b>With the <code>charter</code> CLI</b> (in a <code>charter-hermes</code> box, or installed by you): the same, from the hex key in <code>CHARTER_KEY_FILE</code>, to the storefront in <code>CHARTER_DOOR_URL</code> (set in the box):</p>
 <pre>CHARTER_KEY_FILE=~/.charter/payer.key charter renew --lease "$CHARTER_LEASE_ID" --max-intervals &lt;n&gt;</pre>
     <p><code>renew</code> reads the lease and pays from the host's own count of paid ticks, each tick when it is due, so restarting <code>boot.sh</code> costs nothing extra. After <code>&lt;n&gt;</code> ticks it exits and nothing pays, so a box that should stay up runs <code>renew</code> again or picks <code>&lt;n&gt;</code> for the time wanted. Put it in <code>boot.sh</code>.</p>
+
+    <h3 id="backup">Back up a home, and move it to another host</h3>
+    <p>A home's disk is on one host. <code>charter-x402 backup</code> encrypts your files inside the home and sends them to S3-compatible storage you choose; <code>charter-x402 restore</code> puts them back in a home on any host. Charter holds neither the files, the storage keys nor the password. A home opened before its host had this gets it when it next wakes or is opened again.</p>
+<pre># ~/.charter/backup.env, then: chmod 600 ~/.charter/backup.env
+CHARTER_BACKUP_URL=https://&lt;endpoint&gt;/&lt;bucket&gt;/&lt;folder&gt;
+CHARTER_BACKUP_KEY_ID=...
+CHARTER_BACKUP_KEY_SECRET=...
+CHARTER_BACKUP_PASSWORD=...
+# the password: 12 characters or more, and keep a copy outside the home
+
+charter-x402 backup                       # once
+charter-x402 backup --every 6h            # from boot.sh, while the home is awake; sends only what changed
+charter-x402 restore --list               # what is there
+charter-x402 restore                      # the newest complete backup</pre>
+    <ul>
+      <li><b>A lost password is a lost backup.</b> Nobody can recover it.</li>
+      <li><b>The host's operator can read the live disk</b>, and so the password while it is in the home. The encryption keeps out the storage provider, not the host you rent from.</li>
+      <li>A backup ends as <code>complete</code>, <code>PARTIAL</code> (exit 3, some files could not be read) or <code>FAILED</code> (exit 1). Restore takes the newest complete one, so a bad run never takes the place of a good one. The first one goes through the host's Anyone client and can take long.</li>
+      <li>Saved: <code>/home/tenant</code>, and <code>/root</code> too when you run it as <code>root</code>. <code>boot.sh</code> runs as <code>tenant</code>, so a schedule there does not save <code>/root</code>. Not saved: programs installed with <code>apt</code>, <code>~/.cache</code>, <code>backup.env</code>, and the wallet (<code>x402.key</code>, <code>payer.key</code>), so that two homes never spend from one wallet. A wallet key under another name is saved like any file. Stop or dump a database first: one written to during a backup may not restore cleanly. A file moved to another folder while a backup runs can be missed by that one; the next has it.</li>
+      <li>To move: open a home with a <b>new SSH key</b> and the <code>offerId</code> of another host, since the same key set always leads back to the host with your disk. Write the same <code>backup.env</code> there and run <code>restore</code>. A file already there that differs is kept and listed (exit 3); <code>--overwrite</code> puts the backup's in its place. Stop the old home first: the backup has your <code>boot.sh</code>, and two homes must not run the same bot.</li>
+      <li>Every backup is kept unless you pass <code>--keep &lt;n&gt;</code>, which keeps the newest n, counting backups with <code>/root</code> and without it apart.</li>
+    </ul>
 
     <h3 id="sell">Sell from a home: a paid API that pays its own rent</h3>
     <p>A paid x402 API can live in a home and pay its own rent. Serve it on port 8080, where it answers at <code>access.http.url</code> (on a host whose offer says <code>home.http: true</code>). Take payment to the home's own wallet (<code>charter-x402 address</code>), and start <code>charter-x402 renew</code> from <code>~/.charter/boot.sh</code> (<a href="#pay-inside">above</a>). Each hour of rent is then paid from what the service earned: no card, no account, no person topping it up.</p>

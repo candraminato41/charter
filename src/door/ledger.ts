@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Micro, Offer } from '../types.js';
+import type { SleepRecord } from './sleep-record.js';
 
 /** One line per paid exact hour: the Base transaction that settled it. Lives beside the ledger file. */
 export const TICK_TXS_FILE = 'tick-txs.jsonl';
@@ -76,10 +77,12 @@ export interface DoorLease {
   referral?: string;
   /** Epoch ms of the newest tick the host accepted. */
   lastTickAt?: number;
-  /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
+  /** Epoch ms the paid time runs out, as the renter was shown it after the newest accepted tick (src/door/floor-rule.ts). Absent until a tick after the ledger kept it. */
   paidThrough?: number;
   /** The lease was asked to sleep: its host may have rescaled the paid time since, so `paidThrough` here is no guide to when it ends. */
   slept?: boolean;
+  /** When its home was surely asleep, from the sleep and wake calls the door passed on (src/door/sleep-record.ts). */
+  sleeping?: SleepRecord;
   /** How the lease went for its host, once known: told to the host registry once. */
   outcome?: LeaseOutcome;
 }
@@ -485,6 +488,14 @@ export class DoorLedger {
   /** The mark was set for a sleep the host then refused. */
   unmarkSlept(leaseId: string): void {
     this.update(leaseId, (l) => void delete l.slept);
+  }
+
+  /** What the door knows of the home's sleep (src/door/sleep-record.ts); undefined takes the record away. */
+  setSleeping(leaseId: string, r: SleepRecord | undefined): void {
+    this.update(leaseId, (l) => {
+      if (r) l.sleeping = r;
+      else delete l.sleeping;
+    });
   }
 
   private update(leaseId: string, fn: (l: DoorLease) => void): void {
