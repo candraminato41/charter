@@ -21,7 +21,9 @@ the door names, refuses prices over its caps before signing, and keeps the
 spend book that survives restarts. Reimplementing that payment path inside
 the plugin would duplicate the money rules; shelling out keeps one
 implementation of them. Only runtime basics (`PATH`, `HOME`, proxy/CA
-variables) and `CHARTER_*` settings reach the subprocess.
+variables) and the `CHARTER_*` settings charter-mcp itself reads reach
+the subprocess; any other `CHARTER_*` variable in the agent's
+environment stays out of it.
 
 ## Install
 
@@ -102,6 +104,14 @@ than the one that was checked. Paid actions run one at a time in the
 plugin. If a paid command fails without proving nothing was paid, the
 result says the outcome is unknown and to check the lease and today's
 spend before retrying, rather than reporting a refusal.
+
+Caps are per plugin process unless the spend book is shared: the daily
+cap is enforced against charter-mcp's spend book, so several agents or
+processes paying from one wallet must share that book (the same `HOME`,
+or the same `CHARTER_MCP_SPEND_FILE`) or each keeps its own daily total.
+A timed-out paid command is reported outcome-unknown for the same
+reason: the payment may still settle after the report, so check the
+lease and today's spend before paying again.
 
 ## How to stop paying
 

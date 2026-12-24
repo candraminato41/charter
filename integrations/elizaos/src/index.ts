@@ -11,6 +11,7 @@ import {
   checkCaps,
   cliRunner,
   readCap,
+  usdcToMicro,
   type CharterRunner,
   type OffersView,
   type SpendCaps,
@@ -58,10 +59,53 @@ async function unknownOutcome(
   return { success: false, text, error: message };
 }
 
-/** True when the paid command's own answer proves no payment happened. */
+/**
+ * True only for the exact refusal shapes charter-mcp itself generates
+ * before signing (its cap, day-cap, spend-book, and door-refusal
+ * messages), plus this plugin's own not-started refusal. A bare
+ * "nothing was paid" substring is not proof: door/host error text is
+ * passed through in messages, and text that merely contains the phrase
+ * must stay outcome-unknown so a retry cannot pay twice. charter-mcp's
+ * CLI answers carry no structured error code to key on instead.
+ */
+const PROVED_UNPAID = [
+  /^one interval costs [\d.]+ USDC, over this server's cap of [\d.]+(?: USDC)?(?: \(CHARTER_MAX_USDC_PER_HOUR\))?\. Nothing was paid\.$/,
+  /^the day's cap is reached: [\d.]+ of [\d.]+ USDC spent today \(UTC\) and this call costs [\d.]+\. The operator raises it with CHARTER_MAX_USDC_PER_DAY\.$/,
+  /^the (?:rent|payment) was refused: [\s\S]*\. A refused call never settles, so nothing was charged\.(?: The lease [0-9a-f]{32} exists unpaid and lapses by itself in 90 seconds\.)?$/,
+  /^GET \/v1\/offers answered \d+: cannot read the price, nothing paid$/,
+  /^the door states no usable price \([\s\S]*\); nothing was paid$/,
+  /^no machine on sale [\s\S]* right now \([\s\S]*\)\. Try again later; nothing was paid\.$/,
+  /^the lease is over \([\s\S]*?\); nothing to extend and nothing was paid\. A home opens again with the same keys\.$/,
+  /^the spend book [\s\S]+ is locked by another server; nothing was paid\. Try again\.$/,
+  /^could not find npm's npx-cli\.js beside Node or on PATH; charter-mcp was not started$/,
+];
+
 function provedUnpaid(message: string): boolean {
-  return /nothing was paid|nothing paid|nothing was charged|was not started|day's cap is reached|over this server's cap/i.test(
-    message,
+  return PROVED_UNPAID.some((shape) => shape.test(message));
+}
+
+/**
+ * A paid answer counts as done only when it names the lease, a plain
+ * paid amount no dearer than the ceiling that was checked, and the
+ * paid-through time. Anything else may already have paid, so it is
+ * outcome-unknown, never a success with undefined fields.
+ */
+function paidAnswerOk(
+  doc: Record<string, unknown>,
+  ceilingUsdc: number | string,
+): boolean {
+  const paidMicro =
+    typeof doc.paidUsdc === "string" ? usdcToMicro(doc.paidUsdc) : null;
+  const ceilingMicro = usdcToMicro(ceilingUsdc);
+  return (
+    typeof doc.leaseId === "string" &&
+    LEASE_ID_RE.test(doc.leaseId) &&
+    paidMicro !== null &&
+    paidMicro > 0n &&
+    ceilingMicro !== null &&
+    paidMicro <= ceilingMicro &&
+    typeof doc.paidThrough === "string" &&
+    doc.paidThrough.length > 0
   );
 }
 
@@ -185,7 +229,7 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
               "no one-hour home offer with a free slot right now; nothing was paid",
             );
           }
-          checkCaps(Number(cheapest.usdcPerInterval), Number(view.spentTodayUsdc), caps);
+          checkCaps(cheapest.usdcPerInterval, view.spentTodayUsdc, caps);
           let rented: Record<string, unknown>;
           try {
             rented = await runner.run(["rent-home", keyFile], {
@@ -194,6 +238,13 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
             });
           } catch (e) {
             return paidFailure(callback, "CHARTER_RENT_HOME", e);
+          }
+          if (!paidAnswerOk(rented, cheapest.usdcPerInterval)) {
+            return unknownOutcome(
+              callback,
+              "CHARTER_RENT_HOME",
+              "charter-mcp did not confirm a lease paid at or under the checked price",
+            );
           }
           const text = `Rented a Charter home: lease ${String(rented.leaseId)}, paid ${String(rented.paidUsdc)} USDC, paid through ${String(rented.paidThrough)}${rented.tx ? `, Base tx ${String(rented.tx)}` : ""}. Read the lease for its SSH address.`;
           return done(callback, "CHARTER_RENT_HOME", text, rented);
@@ -253,11 +304,15 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
         } catch (e) {
           return paidFailure(callback, "CHARTER_EXTEND_HOME", e);
         }
-        if (extended.hoursPaid !== 1) {
+        if (
+          extended.hoursPaid !== 1 ||
+          extended.leaseId !== leaseId ||
+          !paidAnswerOk(extended, caps.perActionUsdc)
+        ) {
           return unknownOutcome(
             callback,
             "CHARTER_EXTEND_HOME",
-            `charter-mcp did not confirm one paid hour for lease ${leaseId}`,
+            `charter-mcp did not confirm one paid hour for lease ${leaseId} at or under the per-action cap`,
           );
         }
         const txs = Array.isArray(extended.txs) ? extended.txs : [];

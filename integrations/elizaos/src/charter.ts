@@ -41,14 +41,24 @@ const FORWARDED_ENV = [
   "USERPROFILE",
   "TEMP",
   "TMP",
+  // The CHARTER_* names charter-mcp@0.11.2 itself reads. Any other
+  // CHARTER_* variable in the agent's environment (a secret an operator
+  // happens to keep under that prefix) stays out of the npx subprocess.
+  "CHARTER_BASE_RPC",
+  "CHARTER_DOOR_URL",
+  "CHARTER_MAX_USDC_PER_DAY",
+  "CHARTER_MAX_USDC_PER_HOUR",
+  "CHARTER_MCP_KEY_FILE",
+  "CHARTER_MCP_NO_NEW_KEY",
+  "CHARTER_MCP_SPEND_FILE",
 ];
 
-/** Only runtime basics plus CHARTER_* settings reach the subprocess. */
+/** Only runtime basics plus charter-mcp's own settings reach the subprocess. */
 export function serverEnv(extra: Record<string, string>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (FORWARDED_ENV.includes(key) || key.startsWith("CHARTER_")) env[key] = value;
+    if (FORWARDED_ENV.includes(key)) env[key] = value;
   }
   return { ...env, ...extra };
 }
@@ -139,7 +149,13 @@ export interface SpendCaps {
  * did not set is not permission to spend.
  */
 export function readCap(value: string | boolean | number | null): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  // A string cap must be a plain decimal as written: Number() alone would
+  // read "0x10" as 16, "1e2" as 100, and silently round a long decimal.
+  if (typeof value === "string") {
+    const micro = usdcToMicro(value);
+    return micro !== null && micro > 0n ? Number(value) : null;
+  }
+  const n = typeof value === "number" ? value : NaN;
   return usdcToMicro(n) !== null && n > 0 ? n : null;
 }
 
@@ -169,11 +185,14 @@ export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer |
       o.home !== null &&
       typeof o.home === "object" &&
       (o.home.free ?? 0) > 0 &&
-      (!hourlyOnly || o.intervalSeconds === 3600),
+      (!hourlyOnly || o.intervalSeconds === 3600) &&
+      usdcToMicro(o.usdcPerInterval) !== null,
   );
   if (homes.length === 0) return null;
   return homes.reduce((best, o) =>
-    Number(o.usdcPerInterval) < Number(best.usdcPerInterval) ? o : best,
+    (usdcToMicro(o.usdcPerInterval) as bigint) < (usdcToMicro(best.usdcPerInterval) as bigint)
+      ? o
+      : best,
   );
 }
 
@@ -191,13 +210,13 @@ export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer |
  * refuse exact fits: 0.024 + 0.012 is 0.036000000000000004, over a
  * 0.036 daily cap.
  */
-function usdcToMicro(value: number): bigint | null {
-  const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(String(value));
+export function usdcToMicro(value: number | string): bigint | null {
+  const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(typeof value === "string" ? value : String(value));
   if (!m) return null;
   return BigInt(m[1] as string) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
 }
 
-export function checkCaps(priceUsdc: number, spentTodayUsdc: number, caps: SpendCaps): void {
+export function checkCaps(priceUsdc: number | string, spentTodayUsdc: number | string, caps: SpendCaps): void {
   const priceMicro = usdcToMicro(priceUsdc);
   if (priceMicro === null || priceMicro <= 0n) {
     throw new CharterRefusal("the offer price could not be read; nothing was paid");
