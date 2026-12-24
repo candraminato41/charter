@@ -307,10 +307,14 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     const result = await handleMention(deps, m);
     // Config files or door data unreadable, or a model call that threw: read this mention again next tick.
     if (result === 'retry') return;
-    // A pause, dead kill switch, spend cap or Gemini cap that landed during this mention: keep the cursor before it,
-    // unless this mention already spent MAX_ATTEMPTS and was given up (so later mentions can proceed).
-    const exhausted = (deps.state.get().attempts[`reply:${m.id}`] ?? 0) >= MAX_ATTEMPTS;
-    if (result !== 'replied' && !exhausted && (refusedForNow(deps, m.id) || (await blocked(deps, deps.now())))) return;
+    // A pause, dead kill switch, spend cap or Gemini cap that landed during this mention: keep the cursor before it.
+    // Only a Gemini cap yields once this mention already spent MAX_ATTEMPTS and was given up, so later mentions proceed.
+    if (result !== 'replied') {
+      const refused = refusedForNow(deps, m.id);
+      const block = refused ? undefined : await blocked(deps, deps.now());
+      const exhausted = (deps.state.get().attempts[`reply:${m.id}`] ?? 0) >= MAX_ATTEMPTS;
+      if (refused || (block && !(exhausted && block === 'gemini_cap'))) return;
+    }
     deps.state.update((s) => {
       if (s.mentionSinceId === undefined || idNum(m.id) > idNum(s.mentionSinceId)) s.mentionSinceId = m.id;
     });
