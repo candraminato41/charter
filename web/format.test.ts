@@ -194,6 +194,12 @@ test('parseOffer keeps the door-side stats and the egress flag when they are the
 test('perHourNote is dropped when the interval is an hour (it would repeat the price)', () => {
   assert.equal(perHourNote('5000', 30), '$0.60 an hour');
   assert.equal(perHourNote('7000', 3600), undefined);
+  // A valid offer can price a day under 24 micro-USDC (a tick is at least 1 micro and an
+  // interval at most a day): its hourly price truncates to 0 micro, and the note must not
+  // read "$0.00 an hour" beside a tick price that is not zero.
+  assert.equal(perHourNote('1', 86_400), undefined);
+  assert.equal(perHourNote('23', 86_400), undefined);
+  assert.equal(perHourNote('24', 86_400), '$0.000001 an hour');
 });
 
 test('parseOffer drops a fractional interval, a negative cpu and a fractional memory size', () => {

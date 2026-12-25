@@ -23,9 +23,11 @@ export function pricePerHour(tickPrice: string, intervalSeconds: number): bigint
   return (BigInt(tickPrice) * 3600n) / BigInt(intervalSeconds);
 }
 
-/** The offer card's "an hour" note, or nothing when the interval is an hour and the note would repeat the price. */
+/** The offer card's "an hour" note, or nothing when the interval is an hour and the note would repeat the price, or when the price is under one micro-USDC an hour and the note would read $0.00 (the card already shows the tick price and its interval). */
 export function perHourNote(tickPrice: string, intervalSeconds: number): string | undefined {
-  return intervalSeconds === 3600 ? undefined : `${formatUsdc(pricePerHour(tickPrice, intervalSeconds))} an hour`;
+  if (intervalSeconds === 3600) return undefined;
+  const perHour = pricePerHour(tickPrice, intervalSeconds);
+  return perHour === 0n ? undefined : `${formatUsdc(perHour)} an hour`;
 }
 
 export interface Landing {
