@@ -48,6 +48,17 @@ test('a proved row with no setting throws, naming the row', () => {
   assert.throws(() => renderChecks([proved({ id: 'no-setting', setting: undefined })], COMMIT), /no-setting/);
 });
 
+test('a rule of the host in Rattle says that it is always on there, and names no setting; it cannot have both', () => {
+  const html = renderChecks([proved({ setting: undefined, alwaysOn: true })], COMMIT);
+  assert.match(html, /part of the host in Rattle and is always on there\. A host that runs the TypeScript version does not have it\./);
+  assert.doesNotMatch(html, /only while the setting/);
+  assert.throws(() => renderChecks([proved({ id: 'both', alwaysOn: true })], COMMIT), /both/);
+});
+
+test('one compiler built both programs, so the commit the page shows is right for the host too', () => {
+  assert.equal(JSON.parse(read('../rattle/bin/built.json')).rattle, COMMIT);
+});
+
 test('a proved row names its setting, and says whose commit is shown', () => {
   const html = renderChecks([proved()], COMMIT);
   assert.match(html, /only while the setting <code>CHARTER_CORE<\/code> is <code>on<\/code>/);
@@ -99,7 +110,7 @@ test('the real file renders: no em dash, no count, no date, no banned claims, An
 });
 
 test('the fixed closing paragraph is present word for word', () => {
-  assert.equal(CLOSING, "Rattle is a research preview from Anthropic, and its authors say not to use it to verify untrusted code. Charter is not affiliated with Anthropic. A rule on this page was checked for the numbers the program is sent; the records behind those numbers are kept by TypeScript until that row moves up. No proof here says anything about speed, timing, or Rattle's own bugs.");
+  assert.equal(CLOSING, "Rattle is a research preview from Anthropic, and its authors say not to use it to verify untrusted code. Charter is not affiliated with Anthropic. A rule on this page was checked for the numbers the program is sent; the records behind those numbers are kept by code that Rattle has not proved. No proof here says anything about speed, timing, or Rattle's own bugs.");
   assert.ok(renderChecks([proved()], COMMIT).includes(CLOSING.replace("'", '&#39;')) || renderChecks([proved()], COMMIT).includes(CLOSING));
 });
 
