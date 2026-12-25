@@ -130,6 +130,8 @@ test('one box of which Docker says nothing holds up nobody, and is judged once i
   assert.deepEqual([w.lease(a).state, w.town.names(true)], ['running', [box(b)]]);
   isKnown = true;
   await w.until('A is back', () => w.town.names(true).includes(box(a)));
+  // That is written once its box runs.
+  await w.until('its restart is on record', () => w.lease(a).restarts > 0);
   assert.equal(w.lease(a).restarts, 1);
 });
 
@@ -151,7 +153,8 @@ test('Docker gives no answer any more: no paid home is closed, nothing is judged
   w.town.isSilent = false;
   await w.until('B sleeps', () => w.lease(b).sleep?.phase === 'asleep');
   await w.until('the job is done', () => w.lease(job).state === 'done');
-  assert.deepEqual(w.town.names(), [box(a)]);
+  // That is saved first, and then its box goes.
+  await w.until('only the box of A is left', () => w.town.names().join() === box(a));
   assert.deepEqual([w.lease(a).state, w.lease(a).paidIntervals], ['running', 2]);
 });
 

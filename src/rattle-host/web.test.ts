@@ -36,7 +36,7 @@ async function script(t: TestContext, kind: Kind) {
   const steps: Array<[string, unknown]> = [];
   const plain = (text: string): string => text.replaceAll(a.homeId, '<home>').replace(/until \d{4}-[^ ]*Z/, 'until <time>');
   const note = async (about: string, got: Promise<Told>): Promise<Told> => {
-    const it = await got;
+    const it = await got.catch((e: unknown) => { throw new Error(`${kind}, ${about}: ${String(e)}`); });
     const headers = Object.fromEntries(Object.entries(it.headers).filter(([name]) => !OWN.includes(name)).map(([name, v]) => [name, name === 'retry-after' ? 'seconds' : v]));
     steps.push([about, { status: it.status, headers, body: plain(it.body) }]);
     return it;
