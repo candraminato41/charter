@@ -74,7 +74,7 @@ cat > "$BIN/curl" <<'X'
 url=""; for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
 who=""; [ -e "$T/on/charter-host" ] && who=ts; [ -e "$T/on/charter-host-rattle" ] && who=rattle
 case "$url" in
-  http://127.0.0.1:7401/v1/health) if [ -s "$T/silent-until" ] && [ "$(date +%s%3N)" -lt "$(cat "$T/silent-until")" ]; then exit 7; fi
+  http://127.0.0.1:7401/v1/health) if [ -s "$T/silent-until" ] && [ $(( ${EPOCHREALTIME/[.,]/} / 1000 )) -lt "$(cat "$T/silent-until")" ]; then exit 7; fi
     if [ -s "$T/flaky" ]; then left=$(cat "$T/flaky"); [ "$left" -gt 0 ] && { echo $((left - 1)) > "$T/flaky"; exit 28; }; fi
     { [ -n "$who" ] && [ ! -e "$T/broken/health-$who" ]; } || exit 7; echo '{"ok":true}' ;;
   http://127.0.0.1:7401/v1/offer) [ -n "$who" ] && [ ! -e "$T/broken/health-$who" ] || exit 7
@@ -714,10 +714,12 @@ fresh; rm "$T/on/charter-host"; mkdir -p "$STATE"; chmod 000 "$DATA/homes.json";
 
 # Whichever host is on and whatever is enabled at the start: the one that runs at the end, and it alone, is enabled.
 en() { rm -f "$T"/enabled/charter-host "$T"/enabled/charter-host-rattle; local u; for u in "$@"; do touch "$T/enabled/$u"; done; }
+# Not `date +%s%3N`: the `date` of Ubuntu 26.04 drops the zeros in front, so 1.045 s is 1450 there, and a host that has begun to answer would be silent once more.
+now_ms() { echo $(( ${EPOCHREALTIME/[.,]/} / 1000 )); }
 slow() { # <name> <enabled before ts> <enabled before rattle>: the host that is asked for is on, and answers only after a while
   local it="$1"
-  fresh; en $2; echo $(( $(date +%s%3N) + 3500 )) > "$T/silent-until"; LONG=8 run ts; expect "ts, and the TypeScript host is slow to answer, $it" 0 'the TypeScript host runs. Nothing was compared' "$TS_ON" "$TS_EN"
-  fresh; run rattle; long charter-host-rattle; en $3; echo $(( $(date +%s%3N) + 3500 )) > "$T/silent-until"; LONG=8 run rattle; expect "rattle, and the Rattle host is slow to answer, $it" 0 'the Rattle host runs. Nothing was compared' "$RT_ON" "$RT_EN"
+  fresh; en $2; echo $(( $(now_ms) + 3500 )) > "$T/silent-until"; LONG=8 run ts; expect "ts, and the TypeScript host is slow to answer, $it" 0 'the TypeScript host runs. Nothing was compared' "$TS_ON" "$TS_EN"
+  fresh; run rattle; long charter-host-rattle; en $3; echo $(( $(now_ms) + 3500 )) > "$T/silent-until"; LONG=8 run rattle; expect "rattle, and the Rattle host is slow to answer, $it" 0 'the Rattle host runs. Nothing was compared' "$RT_ON" "$RT_EN"
 }
 slow 'with both enabled' 'charter-host charter-host-rattle' 'charter-host charter-host-rattle'
 slow 'with only the other enabled' charter-host-rattle charter-host

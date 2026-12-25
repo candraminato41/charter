@@ -7,6 +7,7 @@ import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { coreRunsHere } from '../door/test-core.js';
 import { homeJob } from '../jobs.js';
+import { SLACK } from '../rattle-base/serve.js';
 import { short } from './world.js';
 import { archive, call, keyOf, memory, times, up, webHost, type Up, type WebHost } from './webs.js';
 
@@ -350,7 +351,7 @@ test('a request for a file costs little, whatever the names in the folder are, a
     const each = (await used() - before) / 300;
     t.diagnostic(`${about}: ${each.toFixed(2)} ms of a processor for a request, 300 in ${Date.now() - at} ms, the slowest tick ${Math.max(...seen)} ms`);
     assert.ok(each < 1.5, `${each} ms`);
-    assert.ok(Math.max(...seen) < 1_000, `${seen}`);
+    assert.ok(Math.max(...seen) < SLACK, `${seen}`);
   }
 });
 
