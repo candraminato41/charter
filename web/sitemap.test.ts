@@ -20,3 +20,11 @@ test('robots.txt shuts nothing out and points at the sitemap', () => {
   assert.deepEqual(lines.filter((l) => /^(dis)?allow:/i.test(l)), ['Disallow:']);
   assert.ok(lines.includes(`Sitemap: ${SITE}sitemap.xml`));
 });
+
+test('every page in the sitemap names its own address as the canonical one, since rent.charterhome.dev serves copies', () => {
+  for (const [, url] of read('sitemap.xml').matchAll(/<loc>([^<]*)<\/loc>/g)) {
+    if (url === SITE + 'llms.txt') continue;
+    const page = read((url!.slice(SITE.length) || 'home') + '.html');
+    assert.deepEqual([...page.matchAll(/<link rel="canonical" href="([^"]*)">/g)].map((m) => m[1]), [url]);
+  }
+});
