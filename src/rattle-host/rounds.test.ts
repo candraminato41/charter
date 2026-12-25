@@ -208,7 +208,8 @@ test('a wake that fails is not billed, waits longer each time, and says why', { 
   const up = await w.until('it is awake', () => (w.lease(id).sleep === undefined ? w.lease(id) : undefined));
   assert.ok(up.paidThrough! < Date.now() + HOUR && up.paidThrough! > Date.now() + HOUR - 30_000);
   assert.deepEqual(w.town.names(true), [box(id)]);
-  assert.equal(Number(readFileSync(join(w.homesDir, up.homeId!, 'charter', 'paid-through'), 'utf8')), up.paidThrough);
+  // The box is told a time before it starts, and the exact one once its wake is on record.
+  await w.until('the box is told', () => Number(readFileSync(join(w.homesDir, up.homeId!, 'charter', 'paid-through'), 'utf8')) === up.paidThrough);
 });
 
 test('a home is due to wake while the records can\'t be written: it wakes as soon as they can be', { skip, timeout: 60_000 }, async (t) => {
