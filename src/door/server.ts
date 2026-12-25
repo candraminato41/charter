@@ -275,20 +275,22 @@ function asPart(v: unknown, part: number): OutputPart | undefined {
 }
 
 /**
- * The tick fields a renter is shown, from a host's tick answer: only the three the host owns, each only when it
- * is the type TickResult promises. A host is an untrusted operator and its answer is unvalidated JSON, so it
- * must not carry a leaseId or state of its own into the door's rent answer, where spreading it after the door's
- * fields once let a host call a paid, running lease a different, closed one. A field of the wrong type is left
- * out rather than shown as sent; a non-boolean `duplicate` is no duplicate.
+ * What a host's 200 to tick `index` says, only the three fields the host owns. A host is an untrusted operator and
+ * its answer is unvalidated JSON, so it must not carry a leaseId or state of its own into the door's rent answer,
+ * where spreading it after the door's fields once let a host call a paid, running lease a different, closed one.
+ * An answer that does not say the tick was counted (an empty body, a page, a count without it) is a host that failed
+ * the tick: HostError(502, 'bad_host_answer'), and the renter does not pay for it. A `paidThrough` that is no time is
+ * only left out: the door knows what the tick bought.
  */
-function tickAnswer(t: TickResult): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
-  const raw = t as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown } | null;
-  if (!raw || typeof raw !== 'object') return { duplicate: false };
+function tickAnswer(t: TickResult, index: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
+  const raw = (typeof t === 'object' && t !== null ? t : {}) as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown };
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const duplicate = raw.duplicate === true;
+  if (!duplicate && (raw.duplicate !== false || !count(raw.paidIntervals) || raw.paidIntervals <= index)) throw new HostError(502, 'bad_host_answer');
   return {
     ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
     ...(count(raw.paidThrough) ? { paidThrough: raw.paidThrough } : {}),
-    duplicate: raw.duplicate === true,
+    duplicate,
   };
 }
 
@@ -1226,7 +1228,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const before = api.spent();
     try {
       // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }));
+      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), index);
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
         const lost = api.spent() - before;

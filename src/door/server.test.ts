@@ -2305,9 +2305,9 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
   } finally {
     d.close();
   }
-  // Tick fields of the wrong type are not shown as the host sent them, and a non-boolean duplicate is no duplicate.
+  // A time of the wrong type is not shown as the host sent it: the hour was counted, and the door knows what it bought.
   const lying = fakeHost({
-    tick: async () => ({ paidIntervals: 'one', paidThrough: 'tomorrow', duplicate: 'no', leaseId: 'b'.repeat(32), state: 'closed' }) as unknown as TickResult,
+    tick: async () => ({ paidIntervals: 1, paidThrough: 'tomorrow', duplicate: false, leaseId: 'b'.repeat(32), state: 'closed' }) as unknown as TickResult,
   });
   const d2 = await start(lying);
   try {
@@ -2316,13 +2316,54 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     const body = (await r.json()) as Record<string, unknown>;
     assert.equal(body.leaseId, LEASE);
     assert.equal(body.state, 'running');
-    assert.equal(body.paidIntervals, undefined);
     assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, in place of a time that is no number');
-    assert.equal(body.duplicate, false);
   } finally {
     d2.close();
   }
 });
+
+/** What a host may answer 200 with that does not say it counted tick 0. */
+const NOT_COUNTED: Array<[string, unknown]> = [
+  ['an empty body', ''],
+  ['a page', '<html>OK</html>'],
+  ['null', null],
+  ['a list', []],
+  ['an empty object', {}],
+  ['an error', { error: 'internal' }],
+  ['a count that is no number', { paidIntervals: 'one', paidThrough: 31_000, duplicate: false }],
+  ['a count that is not whole', { paidIntervals: 1.5, paidThrough: 31_000, duplicate: false }],
+  ['a count without this tick', { paidIntervals: 0, paidThrough: 31_000, duplicate: false }],
+  ['no word on duplicate', { paidIntervals: 1, paidThrough: 31_000 }],
+  ['a duplicate that is no yes or no', { paidIntervals: 1, paidThrough: 31_000, duplicate: 'no' }],
+];
+
+for (const route of ['tick', 'rent'] as const) {
+  test(`${route}: a host that answers 200 without saying it counted the tick has not sold it: the renter is not charged, and the host answers for it`, async () => {
+    for (const [what, answer] of NOT_COUNTED) for (const took of [5000n, 0n]) {
+      const about = `${what}, ${took} taken`;
+      let spent = 0n;
+      const host = fakeHost({ tick: async () => ((spent += took), answer as TickResult), spent: () => spent });
+      const d = await start(host);
+      try {
+        if (route === 'tick') await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        const r = route === 'tick'
+          ? await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })
+          : await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS }, { 'x-test-payer': '0xabc' });
+        assert.equal(r.status, 502, about);
+        assert.equal(((await r.json()) as { error: string }).error, 'bad_host_answer', about);
+        assert.deepEqual(d.settled, [], `${about}: the renter's payment does not settle`);
+        const rec = d.ledger.get(LEASE)!;
+        assert.deepEqual([rec.ticksPaidToHost, rec.ticksPaidByRenter], [0, 0], about);
+        assert.equal(rec.losses, took, about);
+        assert.equal(rec.lossKind, took > 0n ? 'host_refused' : undefined, about);
+        assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), took, about);
+        assert.equal(d.ledger.payerHasLoss('0xabc', d.clock.t), false, `${about}: not the renter's fault`);
+      } finally {
+        d.close();
+      }
+    }
+  });
+}
 
 test('rent: with no offerId the door picks the cheapest listed offer that carries the job image', async () => {
   const pricey: Offer = { ...OFFER, id: 'o2', tickPrice: 9000n };
