@@ -110,6 +110,9 @@ test('redactPath only redacts 32+ hex segments, leaving short ids and words alon
   assert.equal(redactPath('/v1/leases/%411b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
   assert.equal(redactPath('/v1/leases/%2561bcdef0123456789abcdef0123456789/ticks'), '/v1/leases/:id/ticks');
   assert.equal(redactPath('/v1/leases/%25411b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
+  // An invalid escape after the id does not shield it, plain or encoded.
+  assert.equal(redactPath('/v1/leases/A1B2C3D4E5F60718293A4B5C6D7E8F90%zz/ticks'), '/v1/leases/:id/ticks');
+  assert.equal(redactPath('/v1/leases/%61bcdef0123456789abcdef0123456789%zz/ticks'), '/v1/leases/:id/ticks');
   // A respelling at any encoding depth is judged by the id it ultimately spells: the first
   // byte of this id is percent-encoded nine times, and twenty times in the deeper case.
   assert.equal(redactPath('/v1/leases/%2525252525252525611b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');

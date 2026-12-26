@@ -58,7 +58,13 @@ function fullyDecoded(seg: string): string | undefined {
     try {
       next = decodeURIComponent(decoded);
     } catch {
-      return decoded;
+      // An invalid escape (a trailing `%zz`) must not shield the id in
+      // front of it: decode the escapes that are valid and judge what
+      // remains, invalid tail and all, in redactPath.
+      const salvaged = decoded.replace(/%[0-9a-f]{2}/gi, (escape) => String.fromCharCode(parseInt(escape.slice(1), 16)));
+      if (salvaged === decoded) return decoded;
+      decoded = salvaged;
+      continue;
     }
     if (next === decoded) return decoded;
     decoded = next;
@@ -78,7 +84,11 @@ export function redactPath(p: string): string {
       // spelling any log reader can turn back into the id.
       // One nested too deep to judge is hidden as an id too.
       const spelled = fullyDecoded(seg);
-      return spelled === undefined || ID_SEGMENT.test(spelled.toLowerCase()) ? ':id' : seg;
+      if (spelled === undefined) return ':id';
+      const lower = spelled.toLowerCase();
+      // A leftover `%` is an escape that never decoded; if a bearer-length
+      // hex run survives beside it, fail closed rather than log the id raw.
+      return ID_SEGMENT.test(lower) || (lower.includes('%') && /[0-9a-f]{32,}/.test(lower)) ? ':id' : seg;
     })
     .join('/');
 }
