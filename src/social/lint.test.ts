@@ -40,6 +40,8 @@ test('reads a leading-dot decimal as its own number, not the digits after the do
   rej('A home costs -.5 USDC an hour.', 'number not in the facts: -0.5', { facts: sheet });
   const sheetHalf: FactSheet = { facts: [{ id: 'f', text: 'Rate is 0.5 USDC an hour.' }], txLinks: [], mentionable: [] };
   assert.deepEqual(run('A home costs .5 USDC an hour.', { facts: sheetHalf }), []);
+  // An ellipsis dot is punctuation, not a decimal point: ...5 stays the whole number 5.
+  assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
 });
 
 test('rejects every dash code point and --', () => {
