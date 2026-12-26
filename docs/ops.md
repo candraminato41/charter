@@ -22,6 +22,11 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | the Rattle host and its collector (`charter-host-watch.sh`, "The watch on the Rattle host") | each server that was switched to it, `charter-host-watch.service` of the user `charter` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
+**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
+as the door runs. A second door started the same way on the same data folder ends at once with 75. Only a door
+started by the image's own command takes the lock: a run that names `node dist/door/main.js` itself (as the
+`docker compose run` commands below do) takes none, and with a missing or unknown subcommand it starts a door.
+
 Box side: `/usr/local/bin/charter-*.sh`, config `/etc/charter-ops/env` (template `deploy/ops/env.example`),
 bot token `/etc/charter-ops/telegram.token` (root, 600, a copy of the Air's Hermes bot token), state and logs
 in `/var/lib/charter-ops/` (`check.log` every run, `alerts.log` every send, `<key>.state` = ok or fail).
@@ -172,6 +177,31 @@ blamed the same way, and the door books one tick price it may never lose. The sa
 whose earlier answer was lost, when the corrected voucher needs a top-up and the door has no capital for it.
 The door cannot tell those hosts from one keeping the voucher. A refusal before any voucher has left in the call is unchanged: 503 `capacity`,
 nothing booked, no blame.
+
+### A payment whose answer was lost
+
+The door pays the host, then the facilitator settles the renter's payment. When an `exact` payment fails to settle for a
+reason that is not the payer's, it may have gone through all the same, so the door looks before it books anything
+(`src/door/late-settle.ts`). The renter's answer does not wait for it. A channel's voucher or deposit is not looked for: it
+is booked at once as a `settle_failed_transient` loss and the lease stops, as before.
+
+- The door asks Base (`BASE_RPC_URL`) at once and then every 5 seconds. The payment is paid when the USDC has reached the
+  door's address: the authorization was used, and the transfer made with it is from the payer to that address for the
+  amount signed. The hour is then booked as any other, with its transaction in `tick-txs.jsonl`, and the lease goes on.
+- It is not paid when the authorization was spent any other way, or is not there 30 seconds after its `validBefore`. The
+  hour is then a `settle_failed_transient` loss and the lease stops.
+- Every question ends after 10 minutes. One that is still open then is booked as a loss, with the error line
+  `charter-door payment undecided`, which ends with the last read of Base that failed, if one did.
+
+The endpoint has to answer `eth_call` at a block up to 600 back, and `eth_getBlockReceipts`. The public
+`https://mainnet.base.org` does. `eth_getLogs` is not used: that endpoint refuses it.
+
+Until the door knows, the next tick of that lease is answered 503 `retry_later`, before it is asked to pay; other leases
+are not affected. What the host was paid counts toward the day's 500000 cap meanwhile, though the ledger's `unpaid` has it
+only once it is a loss. The log has one line for each question, `looking for a payment whose settlement failed`, with the amount and a
+lease reference: the SHA-256 of `charter-lease:<leaseId>`, never the id. A door that stops with a question open books
+neither the hour nor a loss: in the ledger that lease has one more `ticksPaidToHost` than `ticksPaidByRenter`, and no
+`losses`. Nothing asks again after a restart.
 
 ## Base Builder Code
 

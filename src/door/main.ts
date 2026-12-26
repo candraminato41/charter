@@ -22,6 +22,7 @@ import { requireRules } from '../core/client.js';
 import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
+import { lateSettle } from './late-settle.js';
 import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
 import { campaignFile, campaignSink } from './campaign.js';
@@ -34,7 +35,7 @@ import { bountyCheckCommand, liveCheckDeps } from './bounty-check.js';
 import { parseRecurringStarts } from './recurring.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
-import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
+import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, usdcArrival, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebState } from './web-blocks.js';
@@ -322,6 +323,12 @@ async function main(): Promise<void> {
     x402,
     schemes,
     offerBatch,
+    lateSettle: lateSettle({
+      arrived: usdcArrival(createPublicClient({ chain: base, transport: http(baseRpcUrl(env)) }), x402.payTo),
+      now: Date.now,
+      // A question still open does not keep a stopping door alive.
+      wait: (ms) => new Promise((r) => void setTimeout(r, ms).unref()),
+    }),
     ...(trustProxy === undefined ? {} : { trustProxy }),
     ...(env.CHARTER_CONTACT_EMAIL?.trim() ? { contactEmail: env.CHARTER_CONTACT_EMAIL.trim() } : {}),
     ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: campaignSink(fileRequestSink(join(dataDir, REQUEST_LOG_FILE)), campaignFile(join(dataDir, CAMPAIGN_FILE))) }),
