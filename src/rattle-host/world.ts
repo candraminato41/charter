@@ -58,6 +58,7 @@ export class World {
   errors = '';
   /** All that the host in Rattle wrote, over all of its starts. */
   wrote = '';
+  private isGroup = false;
   private constructor(readonly town: Town, readonly facilitator: StandIn, readonly door: DoorStand, readonly env: Env, private readonly paying: ReturnType<typeof doorOf>, private readonly isStandIn: boolean) {}
 
   /** `machine` is another Docker than the stand-in, by its socket. Then `town` is not to be used. */
@@ -95,7 +96,12 @@ export class World {
       this.ended!.then(() => { throw new Error(`the host (${kind}) ended: ${this.errors}`); }),
     ]);
     // The one in TypeScript says so a moment before it does.
-    await this.until('it answers', () => fetch(`http://127.0.0.1:${this.port}/v1/health`).then((r) => r.ok, () => false));
+    let isOver = false;
+    void this.ended!.then(() => { isOver = true; });
+    await this.until('it answers', () => {
+      if (isOver) throw new Error(`the host (${kind}) ended: ${this.errors}`);
+      return fetch(`http://127.0.0.1:${this.port}/v1/health`, { signal: AbortSignal.timeout(5_000) }).then((r) => r.ok, () => false);
+    }, 60_000);
   }
   /** The same, and does not wait. */
   async launch(kind: Kind, args: string[] = []): Promise<void> {
@@ -106,18 +112,20 @@ export class World {
     const { X402_FACILITATOR_URL: _, ...ourEnv } = this.env;
     const child = kind === 'ours'
       ? startProgram(['run', '--test-docker', this.town.socket, ...args], ourEnv).child
-      : spawn(process.execPath, ['--import', 'tsx', '--import', fileURLToPath(new URL('./their-net.ts', import.meta.url)), fileURLToPath(new URL('../host/main.ts', import.meta.url)), 'run'], { env: { ...this.env, PATH: `${this.town.bin}:/usr/bin:/bin`, HOME: '/tmp' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      : spawn(process.execPath, ['--import', 'tsx', '--import', fileURLToPath(new URL('./their-net.ts', import.meta.url)), fileURLToPath(new URL('../host/main.ts', import.meta.url)), 'run'], { env: { ...this.env, PATH: `${this.town.bin}:/usr/bin:/bin`, HOME: '/tmp' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     this.errors = '';
     child.stderr!.on('data', (part: Buffer) => { this.errors += part.toString(); if (kind === 'ours') this.wrote += part.toString(); });
     if (kind === 'ours') child.stdout!.on('data', (part: Buffer) => { this.wrote += part.toString(); });
     this.child = child;
+    this.isGroup = kind === 'theirs';
     this.ended = once(child, 'close');
   }
   /** Stops it as a crash does. */
   async kill(): Promise<void> {
     const { child, ended } = this;
     this.child = undefined;
-    child?.kill('SIGKILL');
+    // With all that it has started, as systemd does. Else a `truncate` of the TypeScript host makes the disk of a home once the next host is there.
+    if (child && this.isGroup) { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* It is gone. */ } } else child?.kill('SIGKILL');
     // Also of one that somebody else has just stopped: until it is gone it has the port.
     await ended;
   }
