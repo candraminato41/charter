@@ -36,14 +36,68 @@ export const SSH_WAIT_MS = 2 * 60_000;
 export const SSH_POLL_MS = 10_000;
 
 const LEASE_ID = /^[0-9a-f]{32}$/;
-/** A host name or IPv4 address that starts with a letter or digit, so it can never read as an ssh option. */
-const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
+const ONION = /^[a-z2-7]{56}\.anyone$/;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
+/**
+ * Whether a shape-checked dotted quad is a public IPv4 address: the ranges that are never a rented home on
+ * the public internet — this network, private, CGNAT, loopback, link-local, documentation, benchmarking,
+ * multicast and reserved. Matches the sshLine checks in src/cli.ts, web/keys.ts and mcp/src/core.ts.
+ */
+function isPublicIPv4(host: string): boolean {
+  const o = host.split('.').map(Number);
+  const a = o[0]!;
+  const b = o[1]!;
+  const c = o[2]!;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 198 && b >= 18 && b <= 19) return false;
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+/**
+ * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local/
+ * .internal/home.arpa/.home.arpa, and not all-numeric-or-hex (abbreviated, octal or hex IP forms such as
+ * 127.1, 0177.0.0.1 or 0x7f.0.0.1).
+ */
+function isPublicHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === 'home.arpa' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.home.arpa')
+  ) return false;
+  const labels = lower.split('.');
+  if (labels.length < 2) return false;
+  if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
+  return true;
+}
+
+/**
+ * The home's SSH host and port when it is a public IPv4, a public dotted hostname, or a v3 `.anyone`
+ * onion on port 22. Everything else — loopback, private/LAN, metadata, local names and malformed hosts —
+ * is refused so a hostile host cannot aim `ssh` (or the SOCKS proxy) at local or internal addresses.
+ */
 export function sshAccess(v: unknown): { host: string; port: number } | undefined {
   const ssh = (v as { ssh?: { host?: unknown; port?: unknown } } | null)?.ssh;
-  if (!ssh || typeof ssh.host !== 'string' || !HOST.test(ssh.host)) return undefined;
-  if (typeof ssh.port !== 'number' || !Number.isInteger(ssh.port) || ssh.port < 1 || ssh.port > 65535) return undefined;
-  return { host: ssh.host, port: ssh.port };
+  if (!ssh || typeof ssh.host !== 'string') return undefined;
+  const { host, port } = ssh;
+  if (ONION.test(host)) return port === 22 ? { host, port } : undefined;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  if (host.toLowerCase().endsWith('.anyone')) return undefined;
+  const plain = IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && isPublicHostname(host);
+  return plain ? { host, port } : undefined;
 }
 
 /** The ssh command line: this key only, no agent, no forwarding, no host-key memory (the home is new and thrown away). */

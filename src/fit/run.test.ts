@@ -82,11 +82,65 @@ test('a home that drops during the run is done with the verdict box_lost: the bu
   assert.equal(r.kind === 'done' && r.report.verdict, 'box_lost');
 });
 
-test('sshAccess refuses a host that could read as an option, and a bad port', () => {
+test('sshAccess accepts public IPv4, public hostnames and v3 .anyone on port 22, and refuses non-public or malformed hosts', () => {
+  const onion = `${'a'.repeat(56)}.anyone`;
+  assert.deepEqual(sshAccess({ ssh: { host: '37.27.86.235', port: 22007 } }), { host: '37.27.86.235', port: 22007 });
   assert.deepEqual(sshAccess({ ssh: { host: 'h.example', port: 22001 } }), { host: 'h.example', port: 22001 });
-  for (const bad of [null, {}, { ssh: { host: '-oProxyCommand=x', port: 22 } }, { ssh: { host: 'a b', port: 22 } }, { ssh: { host: 'h', port: '22' } }, { ssh: { host: 'h', port: 0 } }, { ssh: { host: 'h;rm', port: 22 } }]) {
-    assert.equal(sshAccess(bad), undefined);
+  assert.deepEqual(sshAccess({ ssh: { host: onion, port: 22 } }), { host: onion, port: 22 });
+  for (const bad of [
+    null,
+    {},
+    { ssh: { host: '-oProxyCommand=x', port: 22 } },
+    { ssh: { host: 'a b', port: 22 } },
+    { ssh: { host: 'h.example', port: '22' } },
+    { ssh: { host: 'h.example', port: 0 } },
+    { ssh: { host: 'h.example', port: 65536 } },
+    { ssh: { host: 'h;rm', port: 22 } },
+    // Loopback, private, CGNAT, link-local/metadata, documentation, benchmarking, multicast, reserved IPv4.
+    { ssh: { host: '127.0.0.1', port: 22 } },
+    { ssh: { host: '10.0.0.1', port: 22 } },
+    { ssh: { host: '172.19.0.1', port: 22 } },
+    { ssh: { host: '192.168.1.1', port: 22 } },
+    { ssh: { host: '100.64.0.1', port: 22 } },
+    { ssh: { host: '169.254.169.254', port: 22 } },
+    { ssh: { host: '0.0.0.0', port: 22 } },
+    { ssh: { host: '192.0.2.1', port: 22 } },
+    { ssh: { host: '198.18.0.1', port: 22 } },
+    { ssh: { host: '198.51.100.1', port: 22 } },
+    { ssh: { host: '203.0.113.1', port: 22 } },
+    { ssh: { host: '224.0.0.1', port: 22 } },
+    // Non-public, single-label, abbreviated/hex/octal IP, or malformed hostnames.
+    { ssh: { host: 'localhost', port: 22 } },
+    { ssh: { host: 'sub.localhost', port: 22 } },
+    { ssh: { host: 'box.local', port: 22 } },
+    { ssh: { host: 'metadata.google.internal', port: 22 } },
+    { ssh: { host: 'METADATA.GOOGLE.INTERNAL', port: 22 } },
+    { ssh: { host: 'home.arpa', port: 22 } },
+    { ssh: { host: 'router.home.arpa', port: 22 } },
+    { ssh: { host: 'internal', port: 22 } },
+    { ssh: { host: '127.1', port: 22 } },
+    { ssh: { host: '0x7f.0.0.1', port: 22 } },
+    { ssh: { host: '0177.0.0.1', port: 22 } },
+    { ssh: { host: 'a..b.example', port: 22 } },
+    // Malformed .anyone name, or a valid onion on a port other than 22.
+    { ssh: { host: 'short.anyone', port: 22 } },
+    { ssh: { host: `${'A'.repeat(56)}.anyone`, port: 22 } },
+    { ssh: { host: onion, port: 22001 } },
+  ]) {
+    assert.equal(sshAccess(bad), undefined, `should refuse ${JSON.stringify(bad)}`);
   }
+});
+
+test('runJob never invokes ssh when status returns a non-public host', async () => {
+  const { d, calls } = deps((cmd, args) => {
+    if (cmd === 'charter-x402' && args[0] === 'status') {
+      return { code: 0, stdout: JSON.stringify({ state: 'running', access: { ssh: { host: '127.0.0.1', port: 22, user: 'tenant' } } }), stderr: '' };
+    }
+    return happy(cmd, args);
+  });
+  const r = await runJob(job(), d);
+  assert.equal(r.kind, 'no_home');
+  assert.equal(calls.some((c) => c.cmd === 'ssh'), false);
 });
 
 test('ssh never uses an agent, a config file or forwarding', () => {

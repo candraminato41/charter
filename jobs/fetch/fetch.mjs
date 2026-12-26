@@ -1,10 +1,13 @@
 // Charter fetch job. Input: env URLS (comma list, at most 5), optional CHARTER_PROXY.
-// Output: /out/result.json { pages: [{ url, text, jpegBase64 }] }, exit 0.
-// On failure: /out/error.txt and exit 2.
+// Output: /out/result.json { pages: [{ url, text, jpegBase64 } | { url, error, text: '' }] }, exit 0:
+// a page that fails is an error entry, never the whole job. On a bad input or a browser that
+// cannot start: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
+import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
+import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -73,6 +76,8 @@ async function main() {
       const request = route.request();
       const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
       let url = request.url();
+      let method = request.method();
+      let headers; // set once a hop downgrades to GET or crosses origin, with the headers that hop must not carry stripped
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
         const verdict = await verdictFor(url);
         if (!verdict.ok) {
@@ -81,16 +86,33 @@ async function main() {
         }
         let response;
         try {
-          response = await route.fetch({ url, maxRedirects: 0 });
+          // route.fetch replays the original request's method, headers and body even when
+          // overrides are passed, so a hop that downgrades to GET or crosses origin is
+          // fetched through the context's request instead, with exactly the headers (and,
+          // for a replayed 307/308, the body) that hop may carry.
+          const data = method === 'GET' || method === 'HEAD' ? undefined : request.postDataBuffer() ?? undefined;
+          response = headers === undefined
+            ? await route.fetch({ url, maxRedirects: 0 })
+            : await context.request.fetch(url, { method, headers, ...(data ? { data } : {}), maxRedirects: 0 });
         } catch {
           return route.abort('failed');
         }
         const location = response.headers()['location'];
-        if (location && response.status() >= 300 && response.status() < 400) {
+        if (location && shouldFollowRedirect(response.status())) {
           const next = new URL(location, url).href;
           if (isMain) {
             pendingRedirect = next;
             return route.abort('aborted');
+          }
+          if (downgradeForRedirect(response.status(), method)) {
+            method = 'GET';
+            headers = stripContentHeaders(headers ?? request.headers());
+          }
+          // A hop to another origin must not carry the page's Authorization for
+          // this one, downgrade or not: fetch strips it there, route.fetch would not.
+          // Once headers are set they stay set, so a later hop back cannot restore it.
+          if (new URL(url).origin !== new URL(next).origin) {
+            headers = stripCrossOriginHeaders(headers ?? request.headers(), url, next);
           }
           url = next;
           continue;
@@ -124,22 +146,19 @@ async function main() {
       throw new Error('too many redirects');
     }
 
-    const pages = [];
-    for (const url of urls) {
+    const pages = await collectPages(urls, async (url) => {
       const page = await context.newPage();
-      try {
+      return loadPage(page, async () => {
         await navigate(page, url);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60 });
         const text = await page.evaluate(() => document.body?.innerText ?? '');
-        pages.push({
+        return {
           url,
           text: truncateUtf8(text, MAX_TEXT_BYTES),
           jpegBase64: jpeg.toString('base64'),
-        });
-      } finally {
-        await page.close();
-      }
-    }
+        };
+      });
+    });
     await writeFile('/out/result.json', JSON.stringify({ pages }));
   } finally {
     await browser.close();

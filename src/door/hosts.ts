@@ -1,13 +1,16 @@
 // The door's registry of hosts anyone may register, and how much of its capital each may lock up.
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
-import type { CapitalBook } from './capital.js';
+import type { AtRisk, CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import type { DepositFor } from './host-http.js';
+import type { DepositFor, DepositRuling } from './host-http.js';
+import { depositVerdict } from './deposit-rule.js';
+import { atRisk, type HostRisk } from './risk-rule.js';
 import { utcDay, type DoorLease } from './ledger.js';
 import { errorReason } from './redact.js';
 import { blockedAddress } from './safe-fetch.js';
@@ -403,22 +406,32 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function capitalAllocator(o: {
   registry: HostRegistry;
-  locked: (hostId: string) => bigint;
+  locked: AtRisk;
   probeDeposit: bigint;
   hostDeposit: bigint;
   probeCap: bigint;
   hostCap: bigint;
+  /** Hosts the operator lets charge more (CHARTER_LARGE_HOSTS): they get `hostDeposit` unproven too, still inside `probeCap`. */
+  largeHosts?: ReadonlySet<string>;
 }): DepositFor {
-  return (hostId) => {
+  // The question for kind 3 of charter-core (src/door/deposit-rule.ts). None for an unknown or dropped host: it gets nothing.
+  const ruling = (hostId: string): DepositRuling | undefined => {
     const r = o.registry.get(hostId);
-    if (!r || r.state === 'dropped') return 'over_cap';
+    if (!r || r.state === 'dropped') return undefined;
     const proven = isProven(r);
-    let tier = 0n;
-    for (const h of o.registry.all()) if (isProven(h) === proven) tier += o.locked(h.hostId);
-    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.probeDeposit, o.probeCap];
-    if (o.locked(hostId) >= deposit) return 'over_cap';
-    return tier + deposit <= cap ? deposit : 'over_cap';
+    // Each host's numbers are read once, so the totals and what kind 11 is asked about them (src/door/risk-rule.ts) are one.
+    const read = (id: string): HostRisk => o.locked.parts?.(id) ?? { deposited: o.locked(id), charged: 0n };
+    const host = read(hostId);
+    const standing = o.registry.all().filter((h) => isProven(h) === proven).map((h) => (h.hostId === hostId ? host : read(h.hostId)));
+    const tier = standing.reduce((sum, h) => sum + atRisk(h), 0n);
+    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.largeHosts?.has(hostId) ? o.hostDeposit : o.probeDeposit, o.probeCap];
+    const question = { deposit, cap, tier, locked: atRisk(host) };
+    return { question, answer: depositVerdict(question), risk: { host, standing, locked: question.locked, tier } };
   };
+  return Object.assign((hostId: string): bigint | 'over_cap' => {
+    const a = ruling(hostId)?.answer;
+    return a && 'give' in a ? a.give : 'over_cap';
+  }, { ruling });
 }
 
 /**
@@ -466,20 +479,29 @@ const bigMax = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 export const TICKING_GRACE_MS = 10_000;
 
 /**
- * Whether a lease still ticks on this host: not stopped, with a host tick within two of its intervals and
- * TICKING_GRACE_MS. Two, because a renter may pay an interval ahead; the grace, because a tick may be late.
+ * Whether a lease still ticks on this host: not stopped, and either a host tick within two of its intervals
+ * and TICKING_GRACE_MS, or still inside the time its accepted ticks paid for (one interval each, from its
+ * start) plus the grace. Two intervals, because a renter may pay an interval ahead; the paid-time rule,
+ * because a renter may pay several ticks ahead in one go (the README's own advice), so its last tick can
+ * be days old while the lease still has paid time to run and a next tick to pay through this channel.
  * The interval is capped at MAX_INTERVAL_SECONDS, as in idleMsFor: a lease snapshot written before the
- * bound existed cannot stretch the window past two days.
+ * bound existed cannot stretch either window.
  */
 export function leasesTicking(leases: DoorLease[], hostId: string, now: number): boolean {
-  return leases.some(
-    (l) => l.offer.hostId === hostId && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt < 2 * Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000 + TICKING_GRACE_MS,
-  );
+  return leases.some((l) => {
+    if (l.offer.hostId !== hostId || l.stopped || l.lastTickAt === undefined) return false;
+    const intervalMs = Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000;
+    if (now - l.lastTickAt < 2 * intervalMs + TICKING_GRACE_MS) return true;
+    // Asleep, each paid interval lasts longer (src/sleep.ts).
+    const lasts = intervalMs * (l.slept ? SLEEP_HOURS_PER_PAID_HOUR : 1);
+    return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * lasts + TICKING_GRACE_MS;
+  });
 }
 
 /**
- * One round of the channel reaper. A host is due when it is dropped with no lease still ticking on it, or its last
- * lease is IDLE_WITHDRAW_MS old. Every channel: a withdrawal past its delay is finalized, whatever the host's
+ * One round of the channel reaper. A host is due when it is dropped, or its last lease is IDLE_WITHDRAW_MS
+ * old, and no lease still ticks on it either way: a lease that paid ahead ticks on its paid time, however
+ * long since its last tick. Every channel: a withdrawal past its delay is finalized, whatever the host's
  * state. A due host's channel with funds the door does not owe the host (balance less the larger of claimed and
  * the door's own charged amount) and no withdrawal pending gets one asked for those funds. Once every channel of a
  * due host holds nothing of the door's (withdrawn, or refunded by the host itself), what `capital.locked` counts
@@ -503,7 +525,7 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
     if (channels.length === 0) continue;
     const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
     const idle = d.now() - last >= IDLE_WITHDRAW_MS;
-    const due = (r.state === 'dropped' && !d.ticking(r.hostId)) || idle;
+    const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId);
     const pinned = await d.payer.pinnedChannel(r.hostId);
     const marked = new Set(await d.payer.withdrawing(r.hostId));
     let empty = true;

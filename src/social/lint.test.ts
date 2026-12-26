@@ -24,6 +24,26 @@ test('passes a clean post', () => {
   assert.deepEqual(run('line one\nline two'), []);
 });
 
+test('rejects exponent notation split into separately-known numbers', () => {
+  const expFacts: FactSheet = { facts: [{ id: 'f1', text: '1 home has 3 slots.' }], txLinks: [], mentionable: [] };
+  rej('1e3 homes', 'number not in the facts', { facts: expFacts });
+  rej('1E3 homes', 'number not in the facts', { facts: expFacts });
+  assert.deepEqual(run('1 example', { facts: expFacts }), []);
+  const decFacts: FactSheet = { facts: [{ id: 'f1', text: 'price 1.5, 3 slots.' }], txLinks: [], mentionable: [] };
+  rej('1.5e3 homes', 'number not in the facts', { facts: decFacts });
+  assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
+});
+
+test('reads a leading-dot decimal as its own number, not the digits after the dot', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }], txLinks: [], mentionable: [] };
+  rej('A home costs .5 USDC an hour.', 'number not in the facts: 0.5', { facts: sheet });
+  rej('A home costs -.5 USDC an hour.', 'number not in the facts: -0.5', { facts: sheet });
+  const sheetHalf: FactSheet = { facts: [{ id: 'f', text: 'Rate is 0.5 USDC an hour.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('A home costs .5 USDC an hour.', { facts: sheetHalf }), []);
+  // An ellipsis dot is punctuation, not a decimal point: ...5 stays the whole number 5.
+  assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });

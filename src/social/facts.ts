@@ -2,6 +2,7 @@ import type { Sources } from './sources.js';
 import { totalHoursPaid, type SocialEvent } from './events.js';
 import type { Optins } from './files.js';
 import { JOB_IMAGES } from '../images.js';
+import { leaseLive } from '../door/residents.js';
 
 export interface Fact { id: string; text: string }
 export interface OfferLite { offerId: string; tickPrice: string; intervalSeconds: number; images: string[]; home?: { diskGiB: number; slots: number; free: number; root: boolean } }
@@ -118,7 +119,9 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
 
   const excluded = input.excludePayers;
   const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
-  const running = src.leases.filter((l) => (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * l.offer.intervalSeconds * 1000).length;
+  // leaseLive, as the resident directory counts it: a lease that paid several ticks ahead is
+  // running until its paid time ends, long after its last tick.
+  const running = src.leases.filter((l) => (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && leaseLive(l, now)).length;
   const outsideHours = outsideHoursPaid(src, excluded);
   const hostsListed = src.hosts.filter((h) => h.state === 'listed').length;
   const grantsApproved = src.grants.filter((g) => g.state !== 'queued' && g.state !== 'declined').length;
@@ -166,7 +169,10 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
   return { facts, txLinks, mentionable };
 }
 
-/** The offers the door lists, from the free GET route only. */
+/**
+ * The offers the door lists, from the free GET route only. One that takes Rattle proofs (`prove`) is left out: its price
+ * is many times a home's, and a post must not state it as what a home costs. `run` alone is an ordinary home.
+ */
 export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<OfferLite[]> {
   const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`);
   if (!res.ok) throw new Error(`GET /v1/offers answered ${res.status}`);
@@ -174,7 +180,7 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number') continue;
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number' || (Array.isArray(o.rattle) && o.rattle.includes('prove'))) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
     if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {

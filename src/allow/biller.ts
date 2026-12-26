@@ -12,6 +12,9 @@ import { BASE_USDC, type Answer, type DoorClient } from '../fund/door-client.js'
 import { MAX_TICK_MICRO, tickDue } from '../fund/paymaster.js';
 import { NotSent, Unencodable, type Chain } from './chain.js';
 import type { AllowEntry, AllowState, Ending } from './state.js';
+import type { ServiceCore } from '../core/service.js';
+import { REFUND, REFUND_HELD, refundAnswerText, refundFields, refundVerdict } from './refund-rule.js';
+import { PULL, pullAnswerText, pullFields, pullVerdict } from './pull-rule.js';
 
 /** A pull is at most this many ticks, less the credit already held. */
 export const PULL_TICKS = 24n;
@@ -21,6 +24,11 @@ export const LAPSE_END_MS = 7 * 86_400_000;
 export const SHORT_RETRY_MS = 3_600_000;
 /** After a refused tick or re-open, the lease is left alone this long. */
 export const BACKOFF_MS = 5 * 60_000;
+/**
+ * A tick the door answers 409 busy (another payer's tick on the lease is in flight, such as the home's own
+ * renew loop) is tried again next cycle; it is a problem only once the lease has stayed busy this long.
+ */
+export const BUSY_PROBLEM_MS = 10 * 60_000;
 /** A pull with no answer whose spend the chain does not show yet is waited for this long, then dropped. */
 export const PULL_SETTLE_MS = 10 * 60_000;
 /**
@@ -63,10 +71,9 @@ export function billablePrice(x: unknown): bigint | undefined {
  * the one tick needed.
  */
 export function pullNeed(creditMicro: bigint, tickMicro: bigint, remainingMicro: bigint): bigint {
-  if (creditMicro >= tickMicro) return 0n;
-  const want = PULL_TICKS * tickMicro - creditMicro;
-  const need = want < remainingMicro ? want : remainingMicro;
-  return need < tickMicro - creditMicro ? 0n : need;
+  const a = pullVerdict(...(pullFields(creditMicro, tickMicro, remainingMicro) as [bigint, bigint, bigint]));
+  // `no too_big` (24 x tick past 64 bits) pulls nothing.
+  return 'pull' in a ? a.pull : 0n;
 }
 
 export interface BillerDeps {
@@ -78,6 +85,14 @@ export interface BillerDeps {
   problem(key: string, msg: string): void;
   /** Allowance ids Drew stopped by hand (stops.json). */
   stops: Set<string>;
+  /**
+   * charter-core, asked kind 7 as CHARTER_CORE_PULL says (src/core/service.ts). Absent while it is off: the biller's own
+   * rule decides alone. In shadow it still decides. On, nothing is pulled without its yes to the biller's own amount; with
+   * none the hold ends no allowance (LAPSE_END_MS still runs), the problem is `core`, and the next cycle tries again.
+   * And kind 12, as CHARTER_CORE_REFUND says: on, no refund is sent without its yes to the biller's own amount. With none the
+   * end stays decided and unfinished, the problem is `core`, and the next cycle asks again.
+   */
+  core?: Pick<ServiceCore, 'ruled'>;
 }
 
 /** One pass. Never throws: every failure is a `problem` and the pass goes on with the next allowance. */
@@ -381,7 +396,11 @@ class One {
         this.hours += 1;
         delete this.e.tickInFlight;
         this.save();
-        await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+        await this.post({
+          ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+          hoursPaid: this.hours,
+          creditMicro: this.e.creditMicro,
+        });
         return;
       }
     }
@@ -408,7 +427,12 @@ class One {
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
       this.save();
-      await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+      await this.post({
+        ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+        leaseId: h.leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+      });
       return;
     }
     delete this.e.openInFlight;
@@ -433,14 +457,22 @@ class One {
         `allowance ${this.id}: a refund of ${r.micro} micro-USDC to ${r.to} sent at ${new Date(r.at).toISOString()} got no answer and is not sent again. Drew: check the chain for a USDC transfer from the biller to ${r.to}, then run \`${CMD} resolve-refund ${this.id} sent|unsent|abandon\` (docs/ops.md, Allowances); the allowance does not end until then.`,
       );
     }
-    if (!st.isRevoked && !st.isExpired) {
+    let closed = st.isRevoked || st.isExpired;
+    if (!closed) {
       // Revoked first (mined before this goes on), so nothing more can be spent; then whatever the chain
       // shows was spent is booked, so the refund is exactly what left the account and was not paid out.
       await this.d.chain.revoke(this.p);
+      closed = true;
       this.book(await this.d.chain.status(this.p));
     }
-    const credit = this.credit;
-    if (credit > 0n) {
+    const question = { credit: this.credit, closed, sent: this.e.refundInFlight !== undefined };
+    const ours = refundVerdict(question);
+    if ('refund' in ours) {
+      const credit = ours.refund;
+      const why = `charter-core gave no yes to a refund of ${credit} micro-USDC for allowance ${short(this.id)}`;
+      if (this.d.core && !(await this.d.core.ruled(REFUND, `allowance ${short(this.id)}`, refundFields(question), refundAnswerText(ours), true, why, REFUND_HELD))) {
+        return this.problem('core', `allowance ${short(this.id)}: charter-core gave no yes to ${refundAnswerText(ours)}; not sent, the end waits for it, tried again next cycle (docs/ops.md, "charter-core in charge")`);
+      }
       const to = this.p.permission.account;
       this.e.refundInFlight = { to, micro: credit.toString(), at: this.t };
       this.save();
@@ -457,6 +489,8 @@ class One {
       this.e.creditMicro = '0';
       delete this.e.refundInFlight;
       this.save();
+    } else if (ours.no !== 'nothing') {
+      throw new Error(`no refund: ${refundAnswerText(ours)}`);
     }
     // The door's record may have moved since the end was decided: `refused` is only a move from `approved`,
     // and `approved -> ended` goes through `stopping` (R1).
@@ -559,18 +593,23 @@ class One {
       this.save();
     }
     if (body.stopped === true) return this.backOff('tick', `the door stopped lease ${short(leaseId)}; no tick until it closes`);
-    if (tick === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; nothing paid`);
+    if (tick === undefined || approved === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; nothing paid`);
     if (!tickDue(lease as { state: string; paidThrough?: number }, interval, this.t)) {
+      // Someone else paid the tick that answered busy: a later busy run starts its own clock.
+      delete this.e.busySince;
       this.readAgainAt(lease.paidThrough, interval);
       this.save();
       return;
     }
-    if (!(await this.haveCredit(tick, st))) {
+    const have = await this.haveCredit(tick, st);
+    if (have !== true) {
+      // Held for want of charter-core's yes: no backoff, the next cycle asks again.
+      if (have === 'core') return;
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
       return;
     }
-    await this.payTick(leaseId, lease.paidIntervals, tick, interval);
+    await this.payTick(leaseId, lease.paidIntervals, tick, interval, approved);
   }
 
   private backOff(key: string, msg: string): void {
@@ -587,13 +626,26 @@ class One {
         : this.t;
   }
 
-  /** True when the credit covers `tick`, pulling first if it does not and the permission allows. */
-  private async haveCredit(tick: bigint, st: Status): Promise<boolean> {
+  /**
+   * True when the credit covers `tick`, pulling first if it does not and the permission allows. `core` when charter-core,
+   * in charge, gave no yes to the pull: nothing was pulled or posted, and the problem is said.
+   */
+  private async haveCredit(tick: bigint, st: Status): Promise<boolean | 'core'> {
     const credit = this.credit;
     if (credit >= tick) return true;
     if (this.e.nextTryAt !== undefined && this.e.nextTryAt > this.t) return false;
     if (this.t >= st.periodEndsAt - PERIOD_EDGE_MS) return false; // wait for the next period to pull
-    const need = pullNeed(credit, tick, st.remainingMicro);
+    const fields = pullFields(credit, tick, st.remainingMicro);
+    const ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
+    // The same number as pullNeed(credit, tick, st.remainingMicro): `no too_big` pulls nothing.
+    const need = 'pull' in ours ? ours.pull : 0n;
+    if (this.d.core && 'pull' in ours) {
+      const why = `charter-core gave no yes to a pull of ${need} micro-USDC for allowance ${short(this.id)}`;
+      if (!(await this.d.core.ruled(PULL, `allowance ${short(this.id)}`, fields, pullAnswerText(ours), true, why))) {
+        this.problem('core', `allowance ${short(this.id)}: charter-core gave no yes to ${pullAnswerText(ours)}; nothing pulled, nothing ended, tried again next cycle (docs/ops.md, "charter-core in charge")`);
+        return 'core';
+      }
+    }
     if (need === 0n) {
       await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
       return false;
@@ -647,25 +699,38 @@ class One {
     return true;
   }
 
-  private async payTick(leaseId: string, index: number, tick: bigint, interval: number): Promise<void> {
+  private async payTick(leaseId: string, index: number, tick: bigint, interval: number, approved: bigint): Promise<void> {
     // Saved before the send: if the answer is lost, the host's count settles it next cycle.
     this.e.tickInFlight = { leaseId, index, micro: tick.toString(), at: this.t };
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
+      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, approved);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
       throw new Error(`tick ${index} on lease ${short(leaseId)} got no answer (${errText(e)}); the host's count settles it next cycle`);
     }
     delete this.e.tickInFlight;
+    if (a.status === 409 && errOf(a) === 'busy') {
+      // Nothing was paid: the door refused before taking the payment. No backoff, so the next cycle reads again.
+      this.e.busySince ??= this.t;
+      this.save();
+      if (this.t - this.e.busySince < BUSY_PROBLEM_MS) return;
+      return this.problem('tick', `allowance ${short(this.id)}: tick ${index} on lease ${short(leaseId)} has answered 409 busy for ${Math.round((this.t - this.e.busySince) / 60_000)} minutes; credit unchanged, trying again next cycle`);
+    }
+    delete this.e.busySince;
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
-      await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     // duplicate: the host already counted this index. out_of_order: someone else paid it between the read
@@ -698,7 +763,9 @@ class One {
       return this.backOff('price', `offer ${offerId} asks ${String(row.tickPrice)} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; not re-opened`);
     }
     const tick = now;
-    if (!(await this.haveCredit(tick, st))) {
+    const have = await this.haveCredit(tick, st);
+    if (have !== true) {
+      if (have === 'core') return;
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
       return;
@@ -708,7 +775,10 @@ class One {
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } });
+      // Capped at the approved price, not just checked against the listing: the door prices the rent
+      // from its offers as they stand when the call lands, and a price that rose since the listing read
+      // must sign nothing of the person's credit.
+      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, approved);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
@@ -723,7 +793,13 @@ class One {
       this.save();
       const leaseId = isObj(a.body) && typeof a.body.leaseId === 'string' && ID.test(a.body.leaseId) ? a.body.leaseId : undefined;
       if (!leaseId) this.problem('open', `allowance ${short(this.id)}: the re-open was paid but answered no usable lease id`);
-      await this.post({ leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     if (a.status === 409 && errOf(a) === 'home_host_gone') {

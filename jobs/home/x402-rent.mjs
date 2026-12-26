@@ -10,6 +10,7 @@
 //   charter-x402 address                                                         the wallet to fund
 //   charter-x402 receipt <file> [--lease <id>] [--cid <cid>]                      free: the door signs the file's hash
 //   charter-x402 pin <file> [--lease <id>] [--no-receipt]                         pay Pinata to pin the file, then the receipt
+//   charter-x402 backup | restore                                                in the box: encrypted copies in your own storage (home-backup.mjs)
 //
 // CHARTER_X402_KEY_FILE: a file holding one private key as 0x + 64 hex (default ~/.charter/x402.key; never
 // the environment, never the command line). `address` makes one when the file is absent.
@@ -187,11 +188,14 @@ async function body(res) {
 
 const usdc = (micro) => (Number(micro) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
 const utc = (ms) => new Date(ms).toISOString().slice(0, 19) + 'Z';
+/** A host's paidThrough, when it names a real time. The contract makes it optional: a tenant that gets none pays no further tick. */
+const paidThroughOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && !Number.isNaN(new Date(v).getTime()) ? v : undefined);
 
 /**
  * Pays a lease's ticks as they come due until the lease is over or `maxIntervals` are paid. A tick is due
  * half an interval before the paid time ends, as the door's docs ask. Returns why it stopped:
- * `max` | `once` | `over` (the lease closed or finished) | `unknown` (not a door lease) | `blocked`.
+ * `max` | `once` | `over` (the lease closed or finished) | `unknown` (not a door lease) | `blocked` |
+ * `no_paid_through` (a paid tick whose answer named no paid time: pay no further tick).
  *
  * deps: `get(path)` and `pay(path, json)` answer `{ status, body }`; `now()` is epoch ms; `sleep(ms)`;
  * `log(line)`; `paidThroughFile()` answers the box's own clock file as epoch ms, or undefined.
@@ -230,8 +234,15 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     }
     const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
-    const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
-    const due = through - interval / 2;
+    // A lease that sleeps shows a paid time stretched by the sleep. In the box that is a moment at the edge of a
+    // wake, and the file has the awake time. Elsewhere the home can wake between two reads, so an hour of awake
+    // time (12 asleep, Charter's own rate and not the host's word) is kept in hand.
+    const resting = typeof lease.sleep === 'object' && lease.sleep !== null && lease.sleep.phase !== 'awake';
+    const file = paidThroughFile();
+    const through = resting && file !== undefined ? file : Math.max(lease.paidThrough ?? 0, file ?? 0);
+    // The file and a sleeping home's time are the host's word. `paidAtLeast` is the door's: what the paid ticks bought at
+    // the least, so nothing is due before half an interval ahead of it.
+    const due = Math.max(through - (resting && file === undefined ? interval * 12 : interval / 2), (st.body.paidAtLeast ?? 0) - interval / 2);
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
       continue;
@@ -249,10 +260,15 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     if (t.status === 200) {
       failures = 0;
       paid++;
-      log(`renew: tick ${index} paid${t.tx ? ` (${t.tx})` : ''}; paid through ${utc(t.body.paidThrough)}; ${paid} of ${maxIntervals}`);
+      const through2 = paidThroughOf(t.body?.paidThrough);
+      if (through2 === undefined) {
+        log(`renew: tick ${index} paid${t.tx ? ` (${t.tx})` : ''}, but the host named no paid time; stopping, no further tick is paid.`);
+        return 'no_paid_through';
+      }
+      log(`renew: tick ${index} paid${t.tx ? ` (${t.tx})` : ''}; paid through ${utc(through2)}; ${paid} of ${maxIntervals}`);
       if (once) return 'once';
       if (paid >= maxIntervals) {
-        log(`renew: ${maxIntervals} intervals paid, stopping. Nothing pays after ${utc(t.body.paidThrough)} unless renew runs again.`);
+        log(`renew: ${maxIntervals} intervals paid, stopping. Nothing pays after ${utc(through2)} unless renew runs again.`);
         return 'max';
       }
       continue;
@@ -312,6 +328,8 @@ const COMMAND_FLAGS = {
   pin: { value: ['lease', 'door'], bool: ['no-receipt'] },
   list: { value: ['category', 'lease', 'door'], bool: [] },
   unlist: { value: ['lease', 'door'], bool: [] },
+  backup: { value: ['every', 'keep'], bool: ['take-over'] },
+  restore: { value: ['from'], bool: ['list', 'overwrite'] },
 };
 
 function flags(argv, spec) {
@@ -337,6 +355,8 @@ export async function main(argv, env) {
   const takesFile = (cmd === 'receipt' || cmd === 'pin') && rest[0] !== undefined && !rest[0].startsWith('--');
   const spec = COMMAND_FLAGS[cmd];
   const f = spec ? flags(takesFile ? rest.slice(1) : rest, spec) : {};
+  // Their own file, beside restic in the image: no wallet, no door.
+  if (cmd === 'backup' || cmd === 'restore') return (await import('./home-backup.mjs')).main(cmd, f, env);
   const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
@@ -436,7 +456,7 @@ export async function main(argv, env) {
     return 0;
   }
   if (cmd !== 'open' && cmd !== 'renew') {
-    console.error('usage: charter-x402 open --keys <file> [--image charter-home] | renew [--lease <id>] [--max-intervals <n>] [--once] | status [--lease <id>] | address | receipt <file> [--lease <id>] [--cid <cid>] | pin <file> [--lease <id>] [--no-receipt] | list --category <word> [--lease <id>] | unlist [--lease <id>]');
+    console.error('usage: charter-x402 open --keys <file> [--image charter-home] | renew [--lease <id>] [--max-intervals <n>] [--once] | status [--lease <id>] | address | receipt <file> [--lease <id>] [--cid <cid>] | pin <file> [--lease <id>] [--no-receipt] | list --category <word> [--lease <id>] | unlist [--lease <id>] | backup [--every <6h>] [--keep <n>] [--take-over] | restore [--list] [--from <id>] [--overwrite]');
     return 2;
   }
 
@@ -488,9 +508,10 @@ export async function main(argv, env) {
       console.error(`open refused ${r.status}: ${JSON.stringify(r.body)}${r.reason ? ` (${r.reason})` : ''}. A non-2xx never settles.${r.body?.leaseId ? ` The lease ${r.body.leaseId} exists unpaid: pay index 0 within 90 s or let it lapse.` : ''}`);
       return 1;
     }
-    log(`home open: lease ${r.body.leaseId}, first interval paid${r.tx ? ` (${r.tx})` : ''}, paid through ${utc(r.body.paidThrough)}`);
+    const openThrough = paidThroughOf(r.body.paidThrough);
+    log(`home open: lease ${r.body.leaseId}, first interval paid${r.tx ? ` (${r.tx})` : ''}, ${openThrough === undefined ? 'the host named no paid time' : `paid through ${utc(openThrough)}`}`);
     log(`next: GET ${door}/v1/leases/${r.body.leaseId} until lease.access.ssh is set (about a minute), then ssh in and run \`charter-x402 renew\` there, or keep paying from here with: charter-x402 renew --lease ${r.body.leaseId}`);
-    console.log(JSON.stringify({ leaseId: r.body.leaseId, paidThrough: r.body.paidThrough }));
+    console.log(JSON.stringify({ leaseId: r.body.leaseId, paidThrough: openThrough ?? null }));
     return 0;
   }
 

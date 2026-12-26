@@ -20,7 +20,10 @@ createServer((req, res) => {
     return;
   }
   try {
-    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store' }).end(readFileSync(route[0]));
+    // Read before writeHead: a missing file (resident-facts.md may be absent) must answer
+    // 503, and headers already sent would make that second writeHead kill the server.
+    const body = readFileSync(route[0]);
+    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store' }).end(body);
   } catch {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end('unavailable\n');
   }

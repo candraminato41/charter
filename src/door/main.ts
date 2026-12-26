@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
 import { createPublicClient, http, isAddress } from 'viem';
 import { base } from 'viem/chains';
 import { idleMsFor, startClaims, x402Command } from '../x402/claims.js';
 import { createFacilitatorConfig } from '@coinbase/x402';
-import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { ReceiptSigner } from './receipts.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { HostApi } from '../tenant/host-api.js';
@@ -14,23 +13,32 @@ import type { Offer } from '../types.js';
 import { CAPITAL_FILE, CapitalBook, capitalAtRisk } from './capital.js';
 import { baseChannelChain } from './channel-chain.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinKey, parseXHandle } from './optin-codes.js';
-import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy } from './config.js';
+import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy, rattlePageOn } from './config.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
+import { CAPITAL, CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, FLOOR, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
+import { requireRules } from '../core/client.js';
+import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
+import { lateSettle } from './late-settle.js';
+import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
+import { campaignFile, campaignSink } from './campaign.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
+import { bountyCheckCommand, liveCheckDeps } from './bounty-check.js';
+import { parseRecurringStarts } from './recurring.js';
+import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
-import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
+import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, usdcArrival, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
-import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
+import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebState } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
@@ -38,6 +46,8 @@ import { referralsCommand } from './referrals-command.js';
 import { checkResidents, doorFetchCard, residentsCommand, RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 const REQUEST_LOG_FILE = 'requests.jsonl';
+/** Visits to the link in Moltbook text, and what those visitors did the same day (campaign.ts). */
+const CAMPAIGN_FILE = 'moltbook.jsonl';
 /** The body a host may answer the door with: an output part (48 KiB as base64) and its JSON wrapper fit. */
 const HOST_MAX_BYTES = 128 * 1024;
 
@@ -132,7 +142,16 @@ async function main(): Promise<void> {
   blockAddresses(funding.selfAddrs);
 
   const grants = new GrantStore(join(dataDir, 'grants.jsonl'), Date.now);
+  // Bounties are off until CHARTER_BOUNTIES_OPEN_AT names when they open (an ISO time): no routes, no page data.
+  const bountiesRaw = env.CHARTER_BOUNTIES_OPEN_AT?.trim();
+  const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
+  if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
+  // Recurring bounties are each off until CHARTER_RECURRING_BOUNTIES names them with a start: <id>@<ISO time>, comma separated.
+  const recurringStarts = parseRecurringStarts(env.CHARTER_RECURRING_BOUNTIES);
+  if (recurringStarts.size > 0 && bountiesOpenAt === undefined) throw new Error('CHARTER_RECURRING_BOUNTIES needs CHARTER_BOUNTIES_OPEN_AT: the bounty routes are off without it');
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
+  // No full web address: blocked, or on a grant whose grantee has paid no hour. Such a home runs no public service, so it is not listed.
+  const webOff = (homeId: string): boolean => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'static';
   const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   const firstParty = new Set(
     (env.CHARTER_FIRST_PARTY_PAYERS ?? '').split(',').map((a) => a.trim().toLowerCase()).filter((a) => a !== ''),
@@ -187,14 +206,45 @@ async function main(): Promise<void> {
   const capital = new CapitalBook(join(dataDir, CAPITAL_FILE));
   // What the caps count: deposits not withdrawn and not yet charged by the host (R10). `payer` is built below; this runs later.
   const locked = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
+  const largeHosts = new Set(funding.largeHosts);
   const depositFor = capitalAllocator({
+    largeHosts,
     registry, locked, probeDeposit: funding.probeDeposit, hostDeposit: funding.hostDeposit, probeCap: funding.probeCap, hostCap: funding.hostCap,
   });
   const key = payerKey(env);
   // Unset: no opt-in code is served (the X account is not up, or Drew turned naming off).
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
+  // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
+  const mode = coreMode(env.CHARTER_CORE);
+  // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
+  const rangesMode = modeOf(RANGES, env);
+  // By CHARTER_CORE_DEPOSIT, how much the door deposits into a host's channel: kind 3.
+  const depositMode = modeOf(DEPOSIT, env);
+  // By CHARTER_CORE_TIMEOUT, whether a deposit lost to a timeout is the door's own wait, inside the day's cap: kind 4.
+  const timeoutMode = modeOf(TIMEOUT, env);
+  // By CHARTER_CORE_REFERRAL, what one referral payout may send: kind 8.
+  const referralMode = modeOf(REFERRAL, env);
+  // By CHARTER_CORE_SWEEP, the daily sweep to the operator's address: kind 9.
+  const sweepMode = modeOf(SWEEP, env);
+  // By CHARTER_CORE_CAPITAL, the two totals that a deposit is weighed by: kind 11.
+  const capitalMode = modeOf(CAPITAL, env);
+  // By CHARTER_CORE_FLOOR, the paid time a payer is shown: kind 13.
+  const floorMode = modeOf(FLOOR, env);
+  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode, capitalMode, floorMode];
+  const coreState = join(dataDir, CORE_STATE_FILE);
+  // The ops check watches this file, so it is there only while charter-core is in charge.
+  if (!modes.includes('on')) rmSync(coreState, { force: true });
+  const core = modes.every((m) => m === 'off') ? undefined
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, capital: capitalMode, floor: floorMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
+  // A setting that is `on` ahead of the installed program stops the door here, before anything is paid; one in shadow is
+  // alerted on and the door goes on. Kind 1 is not checked so: every program has it.
+  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP, CAPITAL, FLOOR]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
+    ...(core && mode !== 'off' ? { core } : {}),
+    ...(core?.ranges ? { ranges: core.ranges } : {}),
+    ...(core?.deposits ? { deposits: core.deposits } : {}),
+    ...(core?.risks ? { risks: core.risks } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,
@@ -229,7 +279,7 @@ async function main(): Promise<void> {
   if (x402.exactFacilitator) {
     // Said at boot because the resource server falls back to the main facilitator without a word.
     try {
-      const kinds = (await new HTTPFacilitatorClient(x402.exactFacilitator).getSupported()).kinds;
+      const kinds = await facilitatorSupportedKinds(x402.exactFacilitator);
       const ok = kinds.some((k) => k.scheme === 'exact' && k.network === x402.network);
       if (ok) console.log(`charter-door: exact settles through ${x402.exactFacilitator.url}`);
       else console.error(`charter-door: ${x402.exactFacilitator.url} does not list exact on ${x402.network}; exact settles through ${x402.facilitatorUrl}`);
@@ -240,20 +290,26 @@ async function main(): Promise<void> {
 
   const fundingWaiting = hostFundingWaiting({ registry, locked, depositFor });
   const app = doorApp({
+    rattlePage: rattlePageOn(env),
     offers: listedOffers({ registry, fetchOffer, now: Date.now }),
     api: apiOf,
     payer: payer.address,
     receiptSigner: receiptSigner(key),
     registry,
     fee: funding.doorFee,
+    largeHosts,
     hostDailyLoss: funding.hostDailyLoss,
     depositTimeoutDailyCap: funding.depositTimeoutDailyCap,
+    ...(core?.timeouts ? { timeouts: core.timeouts } : {}),
+    ...(core?.floors ? { floors: core.floors } : {}),
     fundingWaiting,
     ledger,
     dataDir,
     grants,
-    webOff: (homeId) => webBlocks.blocked(homeId) || grants.homeIdOnGrant(homeId),
+    webOff,
+    webStatic: (homeId) => !webBlocks.blocked(homeId) && grants.grantWeb(homeId) === 'static',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
+    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty, recurring: recurringStarts } } : {}),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -263,12 +319,19 @@ async function main(): Promise<void> {
     ...(allowAddressRaw ? { allowAddress: allowAddressRaw.toLowerCase() } : {}),
     ...(env.CHARTER_ALLOW_PAGE_URL?.trim() ? { allowPageUrl: env.CHARTER_ALLOW_PAGE_URL.trim() } : {}),
     ...(socialHandle ? { social: { handle: socialHandle, codes: new OptinCodes(join(dataDir, OPTIN_CODES_FILE), optinKey(key)) } } : {}),
+    ...(env.CHARTER_DOOR_SLEEP?.trim() === '1' ? { sleep: true } : {}),
     x402,
     schemes,
     offerBatch,
+    lateSettle: lateSettle({
+      arrived: usdcArrival(createPublicClient({ chain: base, transport: http(baseRpcUrl(env)) }), x402.payTo),
+      now: Date.now,
+      // A question still open does not keep a stopping door alive.
+      wait: (ms) => new Promise((r) => void setTimeout(r, ms).unref()),
+    }),
     ...(trustProxy === undefined ? {} : { trustProxy }),
     ...(env.CHARTER_CONTACT_EMAIL?.trim() ? { contactEmail: env.CHARTER_CONTACT_EMAIL.trim() } : {}),
-    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: fileRequestSink(join(dataDir, REQUEST_LOG_FILE)) }),
+    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: campaignSink(fileRequestSink(join(dataDir, REQUEST_LOG_FILE)), campaignFile(join(dataDir, CAMPAIGN_FILE))) }),
   });
   const host = env.CHARTER_DOOR_HOST?.trim() || '127.0.0.1';
   const server = app.listen(port, host);
@@ -276,7 +339,7 @@ async function main(): Promise<void> {
   // The refund idle window follows the longest interval of any lease this door has opened (two hours on an hourly offer).
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor(ledger.all().map((l) => l.offer.intervalSeconds)) });
   const stopProbes = startProbes({
-    registry, apiOf, fetchOffer, depositFor, locked, probeMaxTick: funding.probeMaxTick, perDay: funding.probesPerDay,
+    registry, apiOf, fetchOffer, depositFor, locked, probeMaxTick: funding.probeMaxTick, largeHosts, perDay: funding.probesPerDay,
     now: Date.now, log: (m) => console.log(`charter-door: ${m}`),
   });
   // A host's channel goes quiet once neither a renter's lease nor a probe has paid through it.
@@ -315,6 +378,7 @@ async function main(): Promise<void> {
         send: baseReferralSend(baseRpcUrl(env), key),
         info: (m) => console.log(`charter-door: ${m}`),
         alert: referralAlert,
+        ...(core?.referrals ? { core: core.referrals } : {}),
       }),
     applyOpsLogged,
   );
@@ -327,45 +391,49 @@ async function main(): Promise<void> {
     alert: async (m) => console.error(`charter-door ${m}`),
     reserve: () => referralStore.totalOwed(),
     ...(referralCfg.bps > 0 ? { before: payouts.run } : {}),
+    ...(core?.sweeps ? { core: core.sweeps } : {}),
   });
   // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
   const opsTimer = setInterval(() => void payouts.tick(), 60_000);
   opsTimer.unref();
-  // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
-  const webApplied = new Map<string, boolean>();
-  const webTimer = setInterval(
-    () =>
-      void enforceWeb({
-        blocks: webBlocks,
-        leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
-        web: async (leaseId, on) => {
-          const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
-          if (!api.web) throw new Error('this host client cannot turn a web address off');
-          await api.web(leaseId, on);
-        },
-        applied: webApplied,
-        onGrant: (homeId) => grants.homeIdOnGrant(homeId),
-        log: (m) => console.log(`charter-door: ${m}`),
-      }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
-    60_000,
+  // A web block or its lifting (`charter-door web block <homeId>`), and what a grant allows, reaches a running lease's host within a minute.
+  // Leases are told one after another and a host call can hang to its timeout, so a pass can outlast the minute:
+  // guardedPass keeps the next tick from doubling it and repeating the same host calls alongside the first pass.
+  const webApplied = new Map<string, WebState>();
+  const webPass = guardedPass(() =>
+    enforceWeb({
+      blocks: webBlocks,
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, staticWeb: registry.get(l.offer.hostId ?? '')?.offer?.home?.staticWeb === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      web: async (leaseId, on) => {
+        const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
+        if (!api.web) throw new Error('this host client cannot change a web address');
+        await api.web(leaseId, on);
+      },
+      applied: webApplied,
+      grantWeb: (homeId) => grants.grantWeb(homeId),
+      log: (m) => console.log(`charter-door: ${m}`),
+    }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
   );
+  const webTimer = setInterval(() => void webPass(), 60_000);
   webTimer.unref();
   // Hourly, and once a minute after start so a restarted door does not wait: each listing's card is read, and a
   // listing whose lease ended or whose card failed for 24 hours comes down. The pass after start skips liveness:
-  // a door that was down saw no ticks.
-  const residentsPass = (skipLiveness = false): void =>
-    void checkResidents({
+  // a door that was down saw no ticks. Cards are read one after another, so a pass over many listings can outlast
+  // the hour; guardedPass keeps the next tick from doubling it.
+  const residentsPass = guardedPass((skipLiveness: boolean = false) =>
+    checkResidents({
       skipLiveness,
       store: residentStore,
       lease: (id) => ledger.get(id),
-      webOff: (homeId) => webBlocks.blocked(homeId) || grants.homeIdOnGrant(homeId),
+      webOff,
       fetchCard,
       now: Date.now,
       log: (m) => console.log(`charter-door: ${m}`),
-    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`));
-  setInterval(() => residentsPass(), 3_600_000).unref();
-  setTimeout(() => residentsPass(true), 60_000).unref();
+    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`)),
+  );
+  setInterval(() => void residentsPass(), 3_600_000).unref();
+  setTimeout(() => void residentsPass(true), 60_000).unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
       stopSweep();
@@ -379,7 +447,9 @@ async function main(): Promise<void> {
       stopProbes();
       stopReaper();
       void claims.stop();
-      server.close();
+      // In charge, a tick under way may still need its yes: charter-core ends with the last request, or with the door.
+      server.close(() => void core?.stop());
+      if (!core?.inCharge) void core?.stop();
       resolve();
     };
     process.once('SIGINT', () => void stop());
@@ -397,6 +467,14 @@ if (process.argv[2] === 'web') {
 
 if (process.argv[2] === 'residents') {
   process.exit(residentsCommand(process.argv.slice(3), process.env, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties' && process.argv[3] === 'check') {
+  process.exit(await bountyCheckCommand(process.argv.slice(4), process.env, liveCheckDeps, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties') {
+  process.exit(bountiesCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'hosts') {

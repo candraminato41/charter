@@ -108,6 +108,18 @@ test('renew retries a refused or failed tick with a growing wait, says how much 
   assert.match(text, /retry_later/);
 });
 
+test('renew stops after a paid tick whose answer names no paid time, instead of crashing or paying again', async () => {
+  for (const paidThrough of [undefined, null, 'x', 0, -1, Number.NaN, 1e20]) {
+    const w = world({ minutesLeft: 5, payAnswers: [{ status: 200, body: { paidIntervals: 2, paidThrough } }] });
+    let pays = 0;
+    const pay = w.deps.pay;
+    w.deps.pay = async (...args) => (pays++, pay(...args));
+    assert.equal(await renewLoop({ leaseId: LEASE }, w.deps), 'no_paid_through', String(paidThrough));
+    assert.equal(pays, 1, String(paidThrough));
+    assert.match(w.logs.join('\n'), /named no paid time/);
+  }
+});
+
 test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
   const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);
@@ -409,4 +421,25 @@ test('main unlist: a refusal prints it and exits 1', async () => {
   const r = await runMain(['unlist', '--lease', LEASE], 404, { error: 'not_listed' });
   assert.equal(r.code, 1);
   assert.deepEqual(r.err, ['unlist refused 404: not_listed']);
+});
+
+test('renew: a host that says a home which has slept is out of time is paid no earlier than the door says was paid for', async () => {
+  // In the box the paid time is a file the host writes; elsewhere it is the host's answer. The door's own record bounds both.
+  for (const file of [1, undefined]) {
+    const w = world({ paidIntervals: 3, minutesLeft: 0 });
+    const start = w.t;
+    w.deps.get = async () => ({
+      status: 200,
+      body: { lease: { ...w.lease, sleep: { phase: 'asleep', hoursPerPaidHour: 12 }, paidThrough: start + HOUR * (w.ticks.length + 1) }, stopped: false, paidAtLeast: start + HOUR * (w.ticks.length + 1), offer: { intervalSeconds: 3600 } },
+    });
+    w.deps.paidThroughFile = () => file;
+    await renewLoop({ leaseId: LEASE, maxIntervals: 3 }, w.deps);
+    assert.deepEqual(w.ticks.map((x) => (x.at - start) / 60_000), [30, 90, 150], `file ${file}`);
+  }
+});
+
+test('backup and restore are commands with flags of their own, refused by name when mistyped', async () => {
+  await assert.rejects(main(['backup', '--evry', '6h'], {}), /unknown option --evry/);
+  await assert.rejects(main(['restore', '--from'], {}), /--from needs a value/);
+  await assert.rejects(main(['restore', '--keep', '2'], {}), /unknown option --keep/);
 });
