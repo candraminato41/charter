@@ -8,7 +8,7 @@ const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const body = 'Closes https://github.com/drew-dot-com/charter/issues/5';
 
-function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pulls = [], refuse, files = 'src/a.ts\0', pushed = HEAD, branch = 'fix/a' } = {}) {
+function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pulls = [], refuse, files = 'src/a.ts\0', pushed = HEAD, branch = 'fix/a', renameOut = false } = {}) {
   const writes = [];
   const sentPasswordTo = [];
   const answers = {
@@ -38,14 +38,15 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
+  const git = (command, ...args) =>
     ({
       branch,
       'rev-parse': HEAD,
       'ls-remote': pushed ? `${pushed}\trefs/heads/${branch}` : '',
       fetch: '',
       'merge-base': BASE,
-      diff: files,
+      // A rename out of .github/ shows only its new name unless renames are off, as git diff does.
+      diff: renameOut ? (args.includes('--no-renames') ? '.github/workflows/ci.yml\0ci.yml\0' : 'ci.yml\0') : files,
     })[command];
   return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
 }
@@ -75,6 +76,7 @@ for (const [name, setup, title, text, pattern] of [
   // git quotes non-ASCII paths in plain --name-only output, hiding the .github/ prefix;
   // -z output is raw and NUL-separated, so this name must still be refused.
   ['a workflow with a non-ASCII name changed', { files: 'src/a.ts\0.github/workflows/ci-\u00e9.yml\0' }, 'fix: a', body, /ci-\u00e9\.yml/],
+  ['a workflow renamed out of .github', { renameOut: true }, 'fix: a', body, /\.github\/workflows\/ci\.yml/],
   [
     'the same pull request is already open',
     { pulls: [{ author: account.did, state: 'open', uri: 'at://x/y/4', value: { title: { text: 'fix: a' } } }] },
