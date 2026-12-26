@@ -71,7 +71,8 @@ for (const [name, setup, title, text, pattern] of [
   ['the fork holds an older commit', { pushed: BASE }, 'fix: a', body, /not pushed/],
   ['the branch is main', { branch: 'main' }, 'fix: a', body, /branch of your own/],
   ['nothing changed', { files: '' }, 'fix: a', body, /changes nothing/],
-  ['a workflow changed', { files: 'src/a.ts\n.github/workflows/ci.yml' }, 'fix: a', body, /ci\.yml/],
+  ['a workflow changed', { files: 'src/a.ts\0.github/workflows/ci.yml\0' }, 'fix: a', body, /ci\.yml/],
+  ['a workflow with a non-ASCII name changed', { files: 'src/a.ts\0.github/workflows/ci-é.yml\0' }, 'fix: a', body, /ci-é\.yml/],
   [
     'the same pull request is already open',
     { pulls: [{ author: account.did, state: 'open', uri: 'at://x/y/4', value: { title: { text: 'fix: a' } } }] },
