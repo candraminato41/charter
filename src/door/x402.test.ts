@@ -247,8 +247,13 @@ test('paymentIdOf: a malformed header is bad, no header is none, a good exact he
   assert.equal(paymentIdOf(req({ 'payment-signature': ['a', 'b'] })), 'bad');
   const auth = { from: pad('0xAB', 40).toUpperCase().replace('0X', '0x'), to: PAY_TO, value: '5000', validAfter: '10', validBefore: '500', nonce: pad('0xCD', 64).toUpperCase().replace('0X', '0x') };
   assert.deepEqual(paymentIdOf(req({ 'x-payment': b64({ x402Version: 2, payload: { signature: '0x', authorization: auth } }) })), {
-    kind: 'exact', from: pad('0xab', 40), nonce: pad('0xcd', 64), validAfter: 10, validBefore: 500,
+    kind: 'exact', from: pad('0xab', 40), nonce: pad('0xcd', 64), validAfter: 10, validBefore: 500, value: 5000n,
   });
+  // The facilitator judges the value: one that is no amount is 0 here, and refused by nobody.
+  for (const value of [undefined, 'five', null, '-1', {}]) {
+    const id = paymentIdOf(req({ 'payment-signature': b64({ payload: { authorization: { ...auth, value } } }) }));
+    assert.equal(typeof id === 'object' && id.kind === 'exact' && id.value, 0n, String(value));
+  }
   // A window that is not a plain decimal is bad: a negative, a float, an exponent, a hex.
   for (const validBefore of ['-1', '1.5', '1e9', '0x10', '']) {
     assert.equal(paymentIdOf(req({ 'payment-signature': b64({ payload: { authorization: { ...auth, validBefore } } }) })), 'bad', validBefore);
