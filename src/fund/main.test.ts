@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { Answer, DoorClient } from './door-client.js';
 import { usdcBalance } from './door-client.js';
 import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
-import { addSecrets, grantCore, redact, grantsLeft, parseFundKey, parseArgs, readOffers, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
+import { addSecrets, grantCore, redact, fundLeft, grantsLeft, parseFundKey, parseArgs, readOffers, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
 
 const hex = () => randomBytes(16).toString('hex');
@@ -107,7 +107,7 @@ test('health keeps a problem for an hour, then drops it, and a new one replaces 
   assert.deepEqual(h.problems, []);
 });
 
-function fakeDoor(puts: unknown[], offers: unknown = { offers: [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 2, free: 1 } }, { offerId: 'o2', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 3, free: 0 } }] }): DoorClient {
+function fakeDoor(puts: unknown[], offers: unknown = { offers: [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 2, free: 1 } }, { offerId: 'o2', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 3, free: 0 } }] }, waiting: string[] | number = []): DoorClient {
   const ok = (body: unknown): Answer => ({ status: 200, body });
   return {
     payTo: ADDRESS,
@@ -121,6 +121,9 @@ function fakeDoor(puts: unknown[], offers: unknown = { offers: [{ offerId: 'o1',
       if (method === 'PUT' && path === '/v1/fund/public') {
         puts.push(json);
         return ok(json);
+      }
+      if (path === '/v1/fund/grants?state=approved_waiting') {
+        return typeof waiting === 'number' ? { status: waiting, body: {} } : ok({ grants: waiting.map((grantId) => ({ grantId, state: 'approved_waiting' })) });
       }
       return ok({ grants: [] });
     },
@@ -165,6 +168,54 @@ test('one iteration reports the pot to the door and writes health', async () => 
   assert.equal(h.at, T0);
   assert.deepEqual(h.problems, [{ key: 'door', msg: 'boom', at: T0 }]);
   assert.equal(JSON.parse(readFileSync(join(d, 'public.json'), 'utf8')).grantsLeft, 1);
+});
+
+test('an approved grant still waiting for a home is not counted as left, and never twice', async () => {
+  const d = dir();
+  const puts: any[] = [];
+  const state = emptyState();
+  const [active, opening, ended, fresh] = [hex(), hex(), hex(), hex()];
+  state.grants[active] = { grantId: active, fundTicks: 3, reopened: false, leaseId: 'l1' };
+  // The door still lists these two as waiting: one the fund is opening, one it ended but has not told the door about.
+  state.grants[opening] = { grantId: opening, fundTicks: 0, reopened: false };
+  state.grants[ended] = { grantId: ended, fundTicks: 0, reopened: false, endedAt: 5 };
+  await runOnce({
+    dir: d, state, door: fakeDoor(puts, undefined, [opening, ended, fresh]), address: ADDRESS, balance: async () => 5_544_000n * 5n, now: () => T0,
+    judgeOne: async () => {}, runCycle: async () => {},
+  });
+  // 5 months of money, less active, opening and fresh.
+  assert.deepEqual(puts, [{ address: ADDRESS, balanceMicro: '27720000', grantsLeft: 2, open: true }]);
+});
+
+test('waiting grants alone close intake once the money is promised', async () => {
+  const puts: any[] = [];
+  await runOnce({
+    dir: dir(), state: emptyState(), door: fakeDoor(puts, undefined, [hex(), hex()]), address: ADDRESS, balance: async () => 11_088_000n, now: () => T0,
+    judgeOne: async () => {}, runCycle: async () => {},
+  });
+  assert.deepEqual(puts, [{ address: ADDRESS, balanceMicro: '11088000', grantsLeft: 0, open: false }]);
+});
+
+test('a waiting list that cannot be read closes intake and is a problem', async () => {
+  const d = dir();
+  const puts: any[] = [];
+  await runOnce({
+    dir: d, state: emptyState(), door: fakeDoor(puts, undefined, 500), address: ADDRESS, balance: async () => 11_088_000n, now: () => T0,
+    judgeOne: async () => {}, runCycle: async () => {},
+  });
+  assert.deepEqual(puts, [{ address: ADDRESS, balanceMicro: '11088000', grantsLeft: 0, open: false }]);
+  const h = JSON.parse(readFileSync(join(d, 'health.json'), 'utf8'));
+  assert.ok(h.problems.some((p: any) => p.key === 'public' && /approved_waiting/.test(p.msg)));
+});
+
+test('fundLeft, the judge\'s number, is the one reported, and unknown without a payable home offer', async () => {
+  const waiting = [hex()];
+  const puts: any[] = [];
+  const door = fakeDoor(puts, undefined, waiting);
+  await runOnce({ dir: dir(), state: emptyState(), door, address: ADDRESS, balance: async () => 27_720_000n, now: () => T0, judgeOne: async () => {}, runCycle: async () => {} });
+  assert.equal(await fundLeft(door, emptyState(), 27_720_000n), 4);
+  assert.equal(puts[0].grantsLeft, 4);
+  assert.equal(await fundLeft(fakeDoor([], { offers: [] }), emptyState(), 27_720_000n), undefined);
 });
 
 test('an unrelated non-home offer at a higher tick does not close grant intake', async () => {

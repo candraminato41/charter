@@ -191,8 +191,9 @@ function approvedAt(g: DoorGrant): number {
  */
 export function makeJudgeOne(d: {
   door: DoorClient;
-  judge: (p: PitchIn, ctx: { live: number; slots: number }) => Promise<Verdict>;
-  slots: () => Promise<number>;
+  judge: (p: PitchIn, ctx: { grantsLeft: number }) => Promise<Verdict>;
+  /** The number the public page shows (main.ts fundLeft). Unknown (undefined or a throw): the pitch waits, not counted against it. */
+  grantsLeft: () => Promise<number | undefined>;
   state?: FundState;
   save?: () => void;
   transient?: (e: unknown) => boolean;
@@ -222,10 +223,11 @@ export function makeJudgeOne(d: {
       verdict = unreadable;
     } else {
       const pitch: PitchIn = { name: p.name, ...(typeof p.link === 'string' ? { link: p.link } : {}), image: p.image, pitch: p.pitch };
-      const live = isCount(q.body.live) ? q.body.live : 0;
+      const grantsLeft = await d.grantsLeft();
+      if (grantsLeft === undefined) throw new Error(`grant ${id}: the grants left are unknown (no home offer the fund can pay); the pitch stays queued`);
       let v: Verdict;
       try {
-        v = await d.judge(pitch, { live, slots: await d.slots() });
+        v = await d.judge(pitch, { grantsLeft });
       } catch (e) {
         // The full id, so Drew can `stop` a pitch that keeps failing without being counted.
         if (!d.state || d.transient?.(e)) throw new Error(`grant ${id}: the judge call failed, not counted against the pitch, which stays queued: ${errText(e)}`);
