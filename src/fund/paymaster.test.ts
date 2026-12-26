@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ALLOWED_MOVES, type GrantState } from '../door/grants.js';
-import type { Answer, DoorClient } from './door-client.js';
+import { BASE, BASE_USDC, doorClient, type Answer, type DoorClient } from './door-client.js';
 import type { PitchIn, Verdict } from './judge.js';
 import { commitmentOk, cycle, dayCapOk, grantEligible, BACKOFF_MS, HOME_USED_REASON, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
 import { writeFileSync } from 'node:fs';
@@ -1220,6 +1220,45 @@ test('a 402 on a re-open waits; the grant is not ended', async () => {
   await r.run();
   assert.equal(r.state.grants[id]!.reopened, true);
   assert.notEqual(r.state.grants[id]!.leaseId, leaseId);
+});
+
+test('a price that rises after the offers read signs nothing, and does not hold the grant to that offer', async () => {
+  const r = rig();
+  const id = r.door.grant();
+  let ask = '9000'; // the offers list still says 7000
+  let signed = 0;
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+  const direct = r.door.pay.bind(r.door);
+  const client = await doorClient({
+    doorUrl: 'https://door.test',
+    key: `0x${'11'.repeat(32)}`,
+    maxTickMicro: MAX_TICK_MICRO,
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const q = new Request(input, init);
+      const path = new URL(q.url).pathname;
+      if (path === '/v1/door') return reply(200, { network: BASE, payTo: r.door.payTo });
+      if (q.headers.get('payment-signature')) {
+        signed += 1;
+        const a = await direct(path, await q.json());
+        return reply(a.status, a.body);
+      }
+      const accepts = [{ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: r.door.payTo, amount: ask, maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } }];
+      const challenge = { x402Version: 2, error: 'payment required', resource: { url: q.url }, accepts };
+      return reply(402, {}, { 'payment-required': Buffer.from(JSON.stringify(challenge)).toString('base64') });
+    }) as typeof fetch,
+  });
+  r.door.pay = (path: string, json: unknown, maxMicro?: bigint) => client.pay(path, json, maxMicro);
+  await r.run();
+  assert.equal(signed, 0);
+  assert.equal(r.state.grants[id]!.opening, undefined, 'nothing was paid, so no offer is held to');
+  // That host leaves; another one fits, at the price it lists.
+  r.door.offers = [offer({ offerId: 'otherhost:offer1' })];
+  ask = '7000';
+  r.clock.t += 6 * 60_000;
+  await r.run();
+  assert.equal(signed, 1);
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.state.grants[id]!.offerId, 'otherhost:offer1');
 });
 
 // ---- stops ----

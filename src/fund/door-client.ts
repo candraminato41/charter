@@ -23,7 +23,8 @@ export interface DoorClient {
   /**
    * A paid POST. `maxMicro` caps what this call may sign, below the client's own cap: the price the
    * caller checked (a listing, an approval) is not the price the door's challenge must still ask when
-   * the call lands, so the check and the sign take the same bound. A challenge above it signs nothing.
+   * the call lands, so the check and the sign take the same bound. A challenge above it signs nothing, and
+   * the call answers the door's own 402.
    */
   pay(path: string, json: unknown, maxMicro?: bigint): Promise<Answer>;
   fund(method: 'GET' | 'POST' | 'PUT', path: string, json?: unknown): Promise<Answer>;
@@ -118,16 +119,31 @@ export async function doorClient(o: {
       // What this call signed, read off the retried request the payment wrapper sends: one wrapper per call,
       // so calls side by side never see each other's payment.
       let signed: bigint | undefined;
+      let sent = false;
+      let refused: Answer | undefined;
       const watched = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const header = input instanceof Request ? input.headers.get('payment-signature') : null;
-        if (header) signed = signedAmount(header);
-        return base_(input, init);
+        if (header) {
+          sent = true;
+          signed = signedAmount(header);
+        }
+        const r = await base_(input, init);
+        if (!header && r.status === 402) refused = await answer(r.clone());
+        return r;
       }) as typeof fetch;
       const paidFetch = wrapFetchWithPaymentFromConfig(watched, {
         schemes: [{ network: BASE, client: scheme }],
         policies: [onlyDoorExact(payTo, maxMicro !== undefined && maxMicro < o.maxTickMicro ? maxMicro : o.maxTickMicro) as never],
       });
-      const res = await send(paidFetch, 'POST', path, json, {}, PAID_MS);
+      let res: Response;
+      try {
+        res = await send(paidFetch, 'POST', path, json, {}, PAID_MS);
+      } catch (e) {
+        // A capped call that sent no payment for the door's 402 answers that 402, not a lost answer: a caller
+        // that took it for one would hold on to this offer as if it might have paid for it.
+        if (maxMicro !== undefined && refused && !sent) return refused;
+        throw e;
+      }
       const out = await answer(res);
       if (signed !== undefined && res.status >= 200 && res.status < 300) out.paid = signed;
       const receipt = res.headers.get('payment-response');

@@ -198,7 +198,9 @@ test('pay() signs nothing above a per-call cap below the client cap', async () =
   const f2 = (async (input: RequestInfo | URL, init?: RequestInit) =>
     input instanceof Request ? f(input.url, { method: input.method, headers: input.headers }) : f(input, init)) as typeof fetch;
   const c = await mk(f2);
-  await assert.rejects(c.pay('/v1/rent', { a: 1 }, 7000n));
+  const no = await c.pay('/v1/rent', { a: 1 }, 7000n);
+  assert.equal(no.status, 402, "the door's own 402, not a lost answer: nothing was sent");
+  assert.equal(no.paid, undefined);
   assert.equal(calls.filter((x) => x.url.endsWith('/v1/rent')).length, 1, 'no retry with a payment above the per-call cap');
   const a = await c.pay('/v1/rent', { a: 1 }, 9000n);
   assert.equal(a.status, 200);
