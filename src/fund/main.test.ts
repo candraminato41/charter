@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Answer, DoorClient } from './door-client.js';
 import { usdcBalance } from './door-client.js';
-import { addSecrets, redact, grantsLeft, parseFundKey, parseArgs, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
+import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { addSecrets, grantCore, redact, grantsLeft, parseFundKey, parseArgs, readOffers, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
 
 const hex = () => randomBytes(16).toString('hex');
@@ -181,6 +182,17 @@ test('an unrelated non-home offer at a higher tick does not close grant intake',
   assert.deepEqual(puts, [{ address: ADDRESS, balanceMicro: '10000000', grantsLeft: 1, open: true }]);
 });
 
+test('readOffers counts slots only from home offers whose tick price the fund can pay', async () => {
+  const offers = { offers: [
+    { offerId: 'affordable', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 2, free: 1 } },
+    { offerId: 'too-expensive', tickPrice: '50000', intervalSeconds: 3600, home: { slots: 20, free: 20 } },
+    { offerId: 'zero-price', tickPrice: '0', intervalSeconds: 3600, home: { slots: 5, free: 5 } },
+    { offerId: 'missing-price', intervalSeconds: 3600, home: { slots: 4, free: 4 } },
+    { offerId: 'job-only', tickPrice: '15000', intervalSeconds: 3600 },
+  ] };
+  assert.deepEqual(await readOffers(fakeDoor([], offers)), { slots: 2, tick: 7000n });
+});
+
 test('a stopAll fund reports closed, and one with no grant left too', async () => {
   const d = dir();
   const puts: any[] = [];
@@ -319,4 +331,43 @@ test('CHARTER_GRANT_HOMES_PER_HOST: default 2, 0 is allowed, junk is refused', a
   assert.throws(() => grantHomesPerHost({ CHARTER_GRANT_HOMES_PER_HOST: 'lots' }));
   assert.throws(() => grantHomesPerHost({ CHARTER_GRANT_HOMES_PER_HOST: '-1' }));
   assert.throws(() => grantHomesPerHost({ CHARTER_GRANT_HOMES_PER_HOST: '1.5' }));
+});
+
+// ---- charter-core (CHARTER_CORE_GRANT)
+
+/** A program from before kind 5: it answers kinds 1 to 4. */
+const BEFORE_GRANT = FAKE_CORE.replace("if (l.startsWith('5 ') || l.startsWith('6 '))", 'if (false)');
+
+test('a setting that is on ahead of the binary stops the process; in shadow the fund starts, and the watched file says so', async () => {
+  for (const [program, why] of [[{ ...nodeProgram(BEFORE_GRANT), answerMs: 10_000, waitMs: 10_000 }, 'CHARTER_CORE_GRANT needs a newer charter-core'], [{ program: '/no/such/charter-core', args: [], waitMs: 200 }, 'CHARTER_CORE_GRANT: charter-core did not start']] as const) {
+    const o = { ...program, log: () => undefined, args: [...program.args] };
+    await assert.rejects(grantCore({ CHARTER_CORE_GRANT: 'on' }, dir(), o), new RegExp(`^Error: ${why}$`));
+    const d = dir();
+    const core = await grantCore({ CHARTER_CORE_GRANT: 'shadow' }, d, o);
+    assert.ok(core);
+    assert.ok(readFileSync(join(d, 'core-differs.json'), 'utf8').includes(why));
+    core.stop();
+  }
+  await assert.rejects(grantCore({ CHARTER_CORE_GRANT: 'yes' }, dir()), /CHARTER_CORE_GRANT must be off, shadow or on/);
+  const core = await grantCore({ CHARTER_CORE_GRANT: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), answerMs: 10_000, waitMs: 10_000 });
+  assert.ok(core);
+  core.stop();
+});
+
+test('CHARTER_CORE_GRANT off: no program, and an old core-state.json is removed so the ops check is quiet', async () => {
+  const d = dir();
+  writeFileSync(join(d, 'core-state.json'), '{"at":1,"blocked":0}');
+  assert.equal(await grantCore({}, d), undefined);
+  assert.equal(await grantCore({ CHARTER_CORE_GRANT: 'off' }, d), undefined);
+  assert.equal(existsSync(join(d, 'core-state.json')), false);
+});
+
+test('one iteration hands charter-core to the cycle', async () => {
+  const d = dir();
+  const core = { ruled: async () => true };
+  let got: unknown;
+  await runOnce({ dir: d, state: emptyState(), door: fakeDoor([]), address: ADDRESS, now: () => T0, judgeOne: async () => {}, balance: async () => 1n, core, runCycle: async (c) => { got = c.core; } });
+  assert.equal(got, core);
+  await runOnce({ dir: d, state: emptyState(), door: fakeDoor([]), address: ADDRESS, now: () => T0, judgeOne: async () => {}, balance: async () => 1n, runCycle: async (c) => { got = c.core; } });
+  assert.equal(got, undefined);
 });
