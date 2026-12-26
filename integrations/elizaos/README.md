@@ -15,7 +15,7 @@ operator can read a home's disk. Keep secrets off it.
 ## How it pays
 
 The plugin goes through the `charter-mcp` command line
-(`npx -y charter-mcp@0.11.2`), not the door over HTTP. charter-mcp already
+(`npx -y charter-mcp@0.15.0`), not the door over HTTP. charter-mcp already
 holds the wallet key, signs only exact USDC payments on Base to the payee
 the door names, refuses prices over its caps before signing, and keeps the
 spend book that survives restarts. Reimplementing that payment path inside
@@ -70,7 +70,7 @@ leaves the machine; `CHARTER_MCP_KEY_FILE` moves it). Ask for the address
 for free:
 
 ```bash
-npx -y charter-mcp@0.11.2 wallet
+npx -y charter-mcp@0.15.0 wallet
 ```
 
 Send USDC on Base (chain id 8453) to that address; no ETH is needed. One
@@ -117,7 +117,8 @@ lease and today's spend before paying again.
 
 A home is paid one hour at a time and nothing renews itself. Stop calling
 `CHARTER_EXTEND_HOME` and the home runs to the time already paid, then
-closes; its disk is kept 7 days and the same SSH keys open it again. To
+closes. Its disk is kept 1 day, or 7 days once the home has paid 24 hours in
+all, and the same SSH keys open it again until then. To
 stop the agent spending at all, remove the caps from the settings (paid
 actions then refuse) or take the plugin out of the character. The door
 refunds nothing, so pay only for hours you will use.

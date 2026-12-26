@@ -9,7 +9,7 @@ import { win32 } from "node:path";
  * spend book. The plugin adds the agent's caps on top and refuses before
  * any paid command runs.
  */
-export const CHARTER_MCP = "charter-mcp@0.11.2";
+export const CHARTER_MCP = "charter-mcp@0.15.0";
 
 export interface CharterRunner {
   /** Run one charter-mcp command; resolves with its parsed JSON document. */
@@ -41,7 +41,7 @@ const FORWARDED_ENV = [
   "USERPROFILE",
   "TEMP",
   "TMP",
-  // The CHARTER_* names charter-mcp@0.11.2 itself reads. Any other
+  // The CHARTER_* names charter-mcp@0.15.0 itself reads. Any other
   // CHARTER_* variable in the agent's environment (a secret an operator
   // happens to keep under that prefix) stays out of the npx subprocess.
   "CHARTER_BASE_RPC",
