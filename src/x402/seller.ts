@@ -6,6 +6,7 @@ import { BatchSettlementEvmScheme } from '@x402/evm/batch-settlement/server';
 import { FileChannelStorage } from '@x402/evm/batch-settlement/server/file-storage';
 import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { x402ResourceServer } from '@x402/express';
+import { isAddressEqual, parseAbiItem, parseEventLogs, type Log } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Micro } from '../types.js';
 
@@ -106,6 +107,8 @@ export interface ExactPaymentId {
   /** Seconds since the epoch. */
   validAfter: number;
   validBefore: number;
+  /** The amount it signs, micro-USDC. 0n when the header's is no amount: the facilitator refuses that one. */
+  value: bigint;
 }
 /**
  * A `batch-settlement` voucher or deposit. Vouchers are cumulative per channel, so one is never "spent": the
@@ -140,6 +143,17 @@ function paymentHeader(req: Request): string | 'none' | 'bad' {
   return typeof h === 'string' && h !== '' ? h : 'bad';
 }
 
+/** An authorization's `value`, read as the facilitator reads it; 0n when it is no amount. The door refuses nothing by it. */
+function signedValue(v: unknown): bigint {
+  if (typeof v !== 'string' && typeof v !== 'number') return 0n;
+  try {
+    const n = BigInt(v);
+    return n > 0n ? n : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
 /**
  * The EIP-3009 authorization a payment header carries, in canonical form. One authorization can be
  * encoded many ways (key order, whitespace, extra fields), so this, not the header's bytes, is what
@@ -160,7 +174,7 @@ export function paymentIdOf(req: Request): PaymentId | 'none' | 'bad' {
     const { from, nonce, validAfter, validBefore } = a;
     if (typeof from !== 'string' || !ADDRESS.test(from) || typeof nonce !== 'string' || !NONCE.test(nonce)) return 'bad';
     if (typeof validAfter !== 'string' || !SECONDS.test(validAfter) || typeof validBefore !== 'string' || !SECONDS.test(validBefore)) return 'bad';
-    return { kind: 'exact', from: from.toLowerCase(), nonce: nonce.toLowerCase(), validAfter: Number(validAfter), validBefore: Number(validBefore) };
+    return { kind: 'exact', from: from.toLowerCase(), nonce: nonce.toLowerCase(), validAfter: Number(validAfter), validBefore: Number(validBefore), value: signedValue(a.value) };
   } catch {
     return 'bad';
   }
@@ -242,6 +256,63 @@ export function isPayerFault(reason: string | undefined): boolean {
  */
 /** USDC on Base mainnet: the only asset the door is paid in. */
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as const;
+
+const AUTHORIZATION_USED = parseAbiItem('event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)');
+const AUTHORIZATION_CANCELED = parseAbiItem('event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)');
+const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
+
+/**
+ * How far back a payment is looked for: 300 blocks (10 minutes, at 2 s a block) before its question began, and the 300
+ * that a question's own 10 minutes can add. So no read has to know when the question began.
+ */
+const USDC_LOOKBACK_BLOCKS = 600n;
+
+/** The part of a viem public client that usdcArrival reads by. */
+export interface UsdcLogs {
+  getBlockNumber(): Promise<bigint>;
+  getLogs(f: {
+    address: `0x${string}`;
+    event: typeof AUTHORIZATION_USED | typeof AUTHORIZATION_CANCELED;
+    args: { authorizer: `0x${string}`; nonce: `0x${string}` };
+    fromBlock: bigint;
+    toBlock: 'latest';
+  }): Promise<Array<Pick<Log<bigint, number, false>, 'transactionHash' | 'logIndex'>>>;
+  getTransactionReceipt(r: { hash: `0x${string}` }): Promise<{ logs: Log<bigint, number, false>[] }>;
+}
+
+/** Where the USDC of an authorization went: to payTo in `tx`, not there though its nonce is spent, or nowhere yet. */
+export type Arrival = { state: 'arrived'; tx: string } | { state: 'gone' } | { state: 'none' };
+
+/**
+ * Reads on Base whether an EIP-3009 authorization paid `payTo`. The USDC has to have reached that address: USDC logs
+ * `AuthorizationUsed` and, directly after it, the `Transfer` it made, which must be from the payer to `payTo` of exactly
+ * `value`. Each search names one payer and one nonce, so a public RPC answers it with one log at most. Rejects when a
+ * read fails.
+ */
+export function usdcArrival(chain: UsdcLogs, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival> {
+  return async (from, nonce, value) => {
+    const latest = await chain.getBlockNumber();
+    const search = {
+      address: BASE_USDC,
+      args: { authorizer: from as `0x${string}`, nonce: nonce as `0x${string}` },
+      fromBlock: latest > USDC_LOOKBACK_BLOCKS ? latest - USDC_LOOKBACK_BLOCKS : 0n,
+      toBlock: 'latest' as const,
+    };
+    const [used, canceled] = await Promise.all([
+      chain.getLogs({ ...search, event: AUTHORIZATION_USED }),
+      chain.getLogs({ ...search, event: AUTHORIZATION_CANCELED }),
+    ]);
+    const spent = used[0];
+    if (!spent) return { state: canceled.length > 0 ? 'gone' : 'none' };
+    const { logs } = await chain.getTransactionReceipt({ hash: spent.transactionHash });
+    // A node that does not have the log it just named has not caught up: a failed read.
+    if (!logs.some((l) => l.logIndex === spent.logIndex)) throw new Error('the receipt lacks the log');
+    const after = logs.filter((l) => l.logIndex === spent.logIndex + 1 && isAddressEqual(l.address, BASE_USDC));
+    const [t] = parseEventLogs({ abi: [TRANSFER], logs: after });
+    const here = t !== undefined && isAddressEqual(t.args.from, from as `0x${string}`) && isAddressEqual(t.args.to, payTo as `0x${string}`) && t.args.value === value;
+    return here ? { state: 'arrived', tx: spent.transactionHash } : { state: 'gone' };
+  };
+}
 
 /** A renter's channel can be withdrawn unilaterally this long after asking: PayAI's floor, and the door's claim timers run well inside it. */
 export const WITHDRAW_DELAY_SECONDS = 3600;
