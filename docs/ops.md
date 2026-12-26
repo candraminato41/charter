@@ -22,6 +22,10 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | the Rattle host and its collector (`charter-host-watch.sh`, "The watch on the Rattle host") | each server that was switched to it, `charter-host-watch.service` of the user `charter` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
+**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
+as the door runs. A second door on the same data folder ends at once with 75. `charter-social` and the
+`docker compose run` commands below name their own command and take no lock.
+
 Box side: `/usr/local/bin/charter-*.sh`, config `/etc/charter-ops/env` (template `deploy/ops/env.example`),
 bot token `/etc/charter-ops/telegram.token` (root, 600, a copy of the Air's Hermes bot token), state and logs
 in `/var/lib/charter-ops/` (`check.log` every run, `alerts.log` every send, `<key>.state` = ok or fail).
