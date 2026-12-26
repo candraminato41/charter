@@ -1059,8 +1059,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   const tickGuard: express.RequestHandler = async (req, res, next) => {
     if (!allowTick(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
     // A tick costs the door a status read no renter pays for, and may cost it a loss.
-    if (overCap()) return void res.status(503).json({ error: 'capacity' });
     const id = req.params.id as string;
+    if (overCap()) {
+      // The next tick of a lease whose own payment is undecided is not turned away for the cap: that payment may clear in a moment.
+      const pending = undecided.has(id) && (req.body as { index?: unknown } | undefined)?.index === ledger.get(id)?.nextIndex;
+      return void res.status(503).json({ error: pending ? 'retry_later' : 'capacity' });
+    }
     const rec = LEASE_ID.test(id) ? ledger.get(id) : undefined;
     if (!rec) return void res.status(404).json({ error: 'not_found' });
     const index = (req.body as { index?: unknown } | undefined)?.index;

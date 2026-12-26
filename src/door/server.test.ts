@@ -1159,6 +1159,19 @@ test('late settle: undecided hours count toward the day\'s cap', async () => {
       assert.equal(await fill(d, host), paid, 'as many hosts are paid as without lateSettle');
       assert.equal(d.ledger.unpaidToday(d.clock.t), 0n);
       const next = (n: number) => d.post(`/v1/leases/${id(11)}/ticks`, { index: 0 }, { 'payment-signature': pay('0xfa', `0x${n}`) });
+      // Full: only the next tick of a lease whose own payment is undecided is told to come back; all others hear of the cap first.
+      for (const [what, leaseId, index, error] of [
+        ['the pending lease', id(1), 1, 'retry_later'],
+        ['a wrong index on it', id(1), 0, 'capacity'],
+        ['an index too far on it', id(1), 2, 'capacity'],
+        ['no index on it', id(1), undefined, 'capacity'],
+        ['another lease', id(11), 0, 'capacity'],
+        ['an unknown lease', id(99), 0, 'capacity'],
+      ] as const) {
+        const r = await d.post(`/v1/leases/${leaseId}/ticks`, { index }, { 'payment-signature': pay('0xfb', '0x1') });
+        assert.deepEqual([r.status, await r.json()], [503, { error }], what);
+      }
+      assert.equal(host.calls.filter((c) => c.startsWith('tick:')).length, paid, 'and no host is paid');
       // One is a loss: counted once, so the door is still full and no fuller.
       await q.answer({ went: 'not_paid' });
       assert.equal(d.ledger.unpaidToday(d.clock.t), 50_000n);
