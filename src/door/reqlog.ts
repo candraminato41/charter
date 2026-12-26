@@ -47,24 +47,23 @@ function refererHost(h: string | undefined): string | undefined {
 /** A path segment that looks like a bearer id: 32+ lowercase hex chars (lease, grant, allowance ids). */
 const ID_SEGMENT = /^[0-9a-f]{32,}$/;
 
-/** Decode a segment until it stops changing, so a double-encoded id is judged by the id it spells. */
-function fullyDecoded(seg: string): string {
+/** Rounds of decoding a segment gets. Each costs the whole segment, so an unlimited loop lets one long URL hold the door up. */
+const MAX_DECODES = 25;
+
+/** The id a segment spells once decoded until it stops changing; undefined when it is nested past MAX_DECODES. */
+function fullyDecoded(seg: string): string | undefined {
   let decoded = seg;
-  // No round cap: every round that changes the string strictly shortens it (each %XX triple
-  // becomes one character), so the loop ends within the segment's length — and an id encoded
-  // nine or more times is still judged by the id it ultimately spells, never left raw for a
-  // log reader to decode back.
-  for (;;) {
+  for (let round = 0; round < MAX_DECODES; round++) {
     let next: string;
     try {
       next = decodeURIComponent(decoded);
     } catch {
-      break;
+      return decoded;
     }
-    if (next === decoded) break;
+    if (next === decoded) return decoded;
     decoded = next;
   }
-  return decoded;
+  return undefined;
 }
 
 /** Replace bearer-looking path segments with `:id`, keeping the route shape for the operator. */
@@ -77,7 +76,9 @@ export function redactPath(p: string): string {
       // An id respelled in uppercase or encoded twice decodes straight back to the same bearer
       // id, so judge the fully-decoded, lowercased segment — the log must never keep a
       // spelling any log reader can turn back into the id.
-      return ID_SEGMENT.test(fullyDecoded(seg).toLowerCase()) ? ':id' : seg;
+      // One nested too deep to judge is hidden as an id too.
+      const spelled = fullyDecoded(seg);
+      return spelled === undefined || ID_SEGMENT.test(spelled.toLowerCase()) ? ':id' : seg;
     })
     .join('/');
 }

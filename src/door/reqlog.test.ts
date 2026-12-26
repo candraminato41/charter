@@ -89,6 +89,12 @@ test('a respelled lease id is logged as :id through the live request log, never 
   }
 });
 
+test('redactPath gives up on a segment nested past its limit, and hides it', () => {
+  const nested = (rounds: number): string => `/v1/%${'25'.repeat(rounds)}61/x`;
+  assert.equal(redactPath(nested(20)), nested(20), 'a short word stays as requested');
+  assert.equal(redactPath(nested(7000)), '/v1/:id/x');
+});
+
 test('redactPath only redacts 32+ hex segments, leaving short ids and words alone', () => {
   assert.equal(redactPath('/v1/leases/0123456789abcdef0123456789abcdef/output/2'), '/v1/leases/:id/output/2');
   assert.equal(redactPath('/v1/grants/0123456789abcdef0123456789abcdef0123456789abcdef'), '/v1/grants/:id');
