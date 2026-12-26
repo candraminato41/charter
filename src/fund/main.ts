@@ -105,6 +105,20 @@ function liveCount(s: FundState): number {
   return Object.values(s.grants).filter((g) => g.endedAt === undefined && g.watchUntil === undefined).length;
 }
 
+/**
+ * How many more grants the pot covers: the one number both the public page and the judge get. An approved grant
+ * still waiting at the door counts as promised, unless the fund's own state already has it. Undefined when no home
+ * offer has a price the fund can pay; throws when the door does not answer.
+ */
+export async function fundLeft(door: DoorClient, state: FundState, balance: bigint): Promise<number | undefined> {
+  const offers = await readOffers(door);
+  if (!offers) return undefined;
+  const a = await door.fund('GET', '/v1/fund/grants?state=approved_waiting');
+  if (a.status !== 200 || !isObj(a.body) || !Array.isArray(a.body.grants)) throw new Error(`listing approved_waiting grants answered ${a.status}`);
+  const waiting = a.body.grants.filter((g: unknown) => isObj(g) && typeof g.grantId === 'string' && !Object.hasOwn(state.grants, g.grantId)).length;
+  return grantsLeft(balance, offers.tick, liveCount(state) + waiting);
+}
+
 /** The payable home offers' summed home slots and highest tick price a grant can pay, or undefined when the door gave none. */
 export async function readOffers(door: DoorClient): Promise<{ slots: number; tick: bigint } | undefined> {
   const a = await door.get('/v1/offers');
@@ -246,16 +260,16 @@ async function report(d: OnceDeps, stopAll: boolean): Promise<void> {
     balanceErr = new Error(`balance: ${errText(e)}`);
   }
   if (balance === undefined && !stopAll) throw balanceErr;
-  let offers: Awaited<ReturnType<typeof readOffers>>;
-  let offersErr: unknown;
+  // Not known is reported as 0 and closed, then thrown for health.json.
+  let left = 0;
+  let leftErr: unknown;
   if (balance !== undefined && !stopAll) {
     try {
-      offers = await readOffers(d.door);
+      left = (await fundLeft(d.door, d.state, balance)) ?? 0;
     } catch (e) {
-      offersErr = e;
+      leftErr = e;
     }
   }
-  const left = balance !== undefined && offers ? grantsLeft(balance, offers.tick, liveCount(d.state)) : 0;
   const open = !stopAll && left > 0;
   const balanceMicro = balance !== undefined ? balance.toString() : lastBalance(d.dir) ?? '0';
   const body = { address: d.address, balanceMicro, grantsLeft: open ? left : 0, open };
@@ -263,7 +277,7 @@ async function report(d: OnceDeps, stopAll: boolean): Promise<void> {
   const r = await d.door.fund('PUT', '/v1/fund/public', body);
   if (r.status !== 200) throw new Error(`PUT /v1/fund/public answered ${r.status}`);
   if (balanceErr) throw balanceErr;
-  if (offersErr) throw offersErr;
+  if (leftErr) throw leftErr;
 }
 
 export async function runLoop(o: {
@@ -376,7 +390,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   const judgeOne = makeJudgeOne({
     door,
     judge: (p, ctx) => judge(gemini, p, ctx),
-    slots: async () => (await readOffers(door).catch(() => undefined))?.slots ?? 0,
+    grantsLeft: async () => fundLeft(door, state, await usdcBalance(address, rpcUrl)),
     state,
     save: () => saveState(join(dir, 'state.json'), state),
     transient: uncountedJudgeError,

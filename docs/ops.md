@@ -854,9 +854,10 @@ stop lets a paid call of up to 60 s finish). Files under `/root/charter-fund` (u
 **The loop.** Every 60 seconds: judge one queued pitch, open the oldest approved grant when a home is free and
 the balance covers it, pay each live home its next hour (never further ahead than half an interval), then
 report the pot to the door (`PUT /v1/fund/public`). The fund is `open` while it is not stopped and
-`floor(balance / (720 x tick x 1.1))` minus the live grants is above zero; while it is not open it reports 0
-grants left. With no report, or a last report more than 10 minutes old (the door stamps each one with its own
-clock as `reportedAt`), the door shows the fund closed and answers `503 fund_closed` to new pitches, so a dead
+`floor(balance / (720 x tick x 1.1))` minus the live grants and the approved ones still waiting for a home is
+above zero; while it is not open it reports 0 grants left. The judge is told the same number, and that full
+homes are no reason to decline; when the number cannot be read, the pitch stays queued. With no report, or a
+last report more than 10 minutes old (the door stamps each one with its own clock as `reportedAt`), the door shows the fund closed and answers `503 fund_closed` to new pitches, so a dead
 fund never leaves intake open. Each grant has its own day cap of 24 x tick x 1.5 per UTC day. A pitch the
 judge fails on 3 times (an unreachable API is not counted) is declined with `The judge could not read this
 pitch.` A cycle that fails is a problem in `health.json`; the process keeps going.
