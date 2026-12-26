@@ -25,5 +25,5 @@ COPY package.json ./
 USER node
 EXPOSE 3701
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD node -e "fetch('http://127.0.0.1:'+process.env.CHARTER_DOOR_PORT+'/v1/door').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-# One door for one data folder: a second one ends with 75. --no-fork leaves node as process 1, so it still gets SIGTERM.
+# A door started by this command holds a lock on /data: a second one started by it ends with 75. --no-fork leaves node as process 1, so it still gets SIGTERM.
 CMD ["flock", "--verbose", "--no-fork", "--nonblock", "--conflict-exit-code", "75", "/data/door.lock", "node", "dist/door/main.js"]

@@ -23,8 +23,9 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
 **One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
-as the door runs. A second door on the same data folder ends at once with 75. `charter-social` and the
-`docker compose run` commands below name their own command and take no lock.
+as the door runs. A second door started the same way on the same data folder ends at once with 75. Only a door
+started by the image's own command takes the lock: a run that names `node dist/door/main.js` itself (as the
+`docker compose run` commands below do) takes none, and with a missing or unknown subcommand it starts a door.
 
 Box side: `/usr/local/bin/charter-*.sh`, config `/etc/charter-ops/env` (template `deploy/ops/env.example`),
 bot token `/etc/charter-ops/telegram.token` (root, 600, a copy of the Air's Hermes bot token), state and logs

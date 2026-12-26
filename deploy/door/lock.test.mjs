@@ -11,3 +11,11 @@ test('the image starts the door under the lock', () => {
     'node', 'dist/door/main.js',
   ]);
 });
+
+test('compose leaves the image to start the door', () => {
+  const compose = readFileSync(new URL('./docker-compose.yml', import.meta.url), 'utf8');
+  // The charter-door service: its name, then every line indented under it.
+  const door = compose.match(/^  charter-door:\n(?:(?: {4}.*)?\n)+/m)?.[0];
+  assert.match(door, /container_name: charter-door/);
+  assert.doesNotMatch(door, /^ {4}(command|entrypoint):/m);
+});
