@@ -179,22 +179,25 @@ nothing booked, no blame.
 
 ### A payment whose answer was lost
 
-The door pays the host, then the facilitator settles the renter's payment. When that fails for a reason that is not the
-payer's, the payment may have gone through all the same, so the door looks before it books anything
-(`src/door/late-settle.ts`). The renter's answer does not wait for it.
+The door pays the host, then the facilitator settles the renter's payment. When an `exact` payment fails to settle for a
+reason that is not the payer's, it may have gone through all the same, so the door looks before it books anything
+(`src/door/late-settle.ts`). The renter's answer does not wait for it. A channel's voucher or deposit is not looked for: it
+is booked at once as a `settle_failed_transient` loss and the lease stops, as before.
 
-- An `exact` payment is looked for in USDC's logs on Base (`BASE_RPC_URL`) at once and then every 5 seconds. It is paid
-  when the USDC has reached the door's address: the authorization was used, and the transfer made with it is from the
-  payer to that address for the amount signed. The hour is then booked as any other, with its transaction in
-  `tick-txs.jsonl`, and the lease goes on.
+- The door asks Base (`BASE_RPC_URL`) at once and then every 5 seconds. The payment is paid when the USDC has reached the
+  door's address: the authorization was used, and the transfer made with it is from the payer to that address for the
+  amount signed. The hour is then booked as any other, with its transaction in `tick-txs.jsonl`, and the lease goes on.
 - It is not paid when the authorization was spent any other way, or is not there 30 seconds after its `validBefore`. The
   hour is then a `settle_failed_transient` loss and the lease stops.
-- A channel's voucher or deposit is looked up once in the door's own channel record.
 - Every question ends after 10 minutes. One that is still open then is booked as a loss, with the error line
-  `charter-door payment undecided`.
+  `charter-door payment undecided`, which ends with the last read of Base that failed, if one did.
+
+The endpoint has to answer `eth_call` at a block up to 600 back, and `eth_getBlockReceipts`. The public
+`https://mainnet.base.org` does. `eth_getLogs` is not used: that endpoint refuses it.
 
 Until the door knows, the next tick of that lease is answered 503 `retry_later`, before it is asked to pay; other leases
-are not affected. The log has one line for each question, `looking for a payment whose settlement failed`, with the amount and a
+are not affected. What the host was paid counts toward the day's 500000 cap meanwhile, though the ledger's `unpaid` has it
+only once it is a loss. The log has one line for each question, `looking for a payment whose settlement failed`, with the amount and a
 lease reference: the SHA-256 of `charter-lease:<leaseId>`, never the id. A door that stops with a question open books
 neither the hour nor a loss: in the ledger that lease has one more `ticksPaidToHost` than `ticksPaidByRenter`, and no
 `losses`. Nothing asks again after a restart.

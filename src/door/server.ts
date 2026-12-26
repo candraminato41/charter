@@ -31,7 +31,7 @@ import { safeFetch } from './safe-fetch.js';
 import { mountSleep } from './sleep-routes.js';
 import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
-import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
+import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type ExactPaymentId, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
 import { asleep, SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { realGate, stubGate } from './x402.js';
@@ -81,9 +81,9 @@ export interface DoorDeps {
    */
   withdrawing?: (channelId: string) => Promise<boolean>;
   /**
-   * Asked when a paid hour's settlement failed for a reason that is not the payer's: did the payment go through all the
-   * same (late-settle.ts)? Until it answers, neither the hour nor a loss is booked and the lease takes no tick.
-   * Left out: the hour is booked as a loss at once.
+   * Asked when an `exact` payment's settlement failed for a reason that is not the payer's: did it go through all the
+   * same (late-settle.ts)? Until it answers, neither the hour nor a loss is booked, its amount counts toward the day's
+   * cap, and the lease takes no tick. Left out, and for a channel's payment: the hour is booked as a loss at once.
    */
   lateSettle?: (q: LateQuestion) => Promise<LateAnswer>;
   /** Epoch ms. */
@@ -376,7 +376,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     o.openPrice <= MAX_OPEN_PRICE &&
     o.statusPrice <= MAX_STATUS_PRICE &&
     o.tickPrice <= maxTickOf(o.hostId);
-  const overCap = (): boolean => ledger.unpaidToday(now()) >= DAILY_UNPAID_CAP;
+  /** What the hosts were paid for the hours in `undecided`, micro-USDC: spent, and not yet booked as an hour or a loss. */
+  let undecidedMicro: Micro = 0n;
+  const overCap = (): boolean => ledger.unpaidToday(now()) + undecidedMicro >= DAILY_UNPAID_CAP;
   /** Offers a renter can open a job on now: trusted, unexpired, carrying a job image, of a listed host. */
   const rentable = (list: Offer[]): Offer[] =>
     list.filter((o) => trusted(o) && o.expiresAt > now() && o.images.some((i) => JOB_IMAGES.includes(i)) && listed(o.hostId));
@@ -1169,27 +1171,30 @@ export function doorApp(deps: DoorDeps): express.Express {
   };
 
   /** Asks whether a payment went through although its settlement failed, then books the hour or the loss. Never rejects. */
-  const decideLate = async (paid: HostPaid, payer: string | undefined, payment: PaymentId, ask: NonNullable<DoorDeps['lateSettle']>): Promise<void> => {
+  const decideLate = async (paid: HostPaid, payer: string | undefined, payment: ExactPaymentId, ask: NonNullable<DoorDeps['lateSettle']>): Promise<void> => {
     // The lease id reads the lease, so a log names it by its reference.
     const what = `${paid.price} micro-USDC, lease ref ${leaseRefOf(paid.leaseId)}`;
     undecided.add(paid.leaseId);
+    undecidedMicro += paid.price;
     try {
       console.log(`charter-door: looking for a payment whose settlement failed: ${what}`);
-      let answer: LateAnswer = { went: 'unknown' };
-      let why = '';
+      let answer: LateAnswer;
       try {
-        answer = await ask({ payment, validBefore: payment.validBefore ?? 0, value: payment.kind === 'exact' ? payment.value : 0n });
+        answer = await ask({ payment });
       } catch (e) {
-        why = `: ${errorReason(e)}`;
+        answer = { went: 'unknown', why: errorReason(e) };
       }
       if (answer.went === 'paid') return bookHour(paid, payer, answer.tx);
-      if (answer.went === 'unknown') console.error(`charter-door payment undecided, booked as a loss: ${what}${why}`);
+      if (answer.went === 'unknown') console.error(`charter-door payment undecided, booked as a loss: ${what}${answer.why ? `: ${answer.why}` : ''}`);
       bookUnsettled(paid, payer, 'settle_failed_transient');
     } catch (e) {
       // What was booked may be only half written: booking the other outcome too would count the hour twice.
       console.error(`charter-door payment undecided, its booking failed: ${what}: ${errorReason(e)}`);
     } finally {
+      // With no await since the booking, so no request sees the amount in both sums or in neither. When the booking threw,
+      // the amount is dropped here all the same: it stays in no sum but what the ledger had already counted.
       undecided.delete(paid.leaseId);
+      undecidedMicro -= paid.price;
     }
   };
 
@@ -1213,7 +1218,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       } else if (!failure && isPayerFault(settleReasonOf(res))) {
         // The host has its tick and the renter's payment never settled. Only the payer's own fault counts against them.
         bookUnsettled(paid, payer, 'settle_failed');
-      } else if (deps.lateSettle && typeof payment === 'object') {
+      } else if (deps.lateSettle && typeof payment === 'object' && payment.kind === 'exact') {
         // Not awaited: the renter has its answer. The lease is held from here, with no await since `release`.
         void decideLate(paid, payer, payment, deps.lateSettle);
       } else {

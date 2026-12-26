@@ -5,14 +5,13 @@ import { lateSettle, type LateAnswer, type LateQuestion } from './late-settle.js
 
 const FROM = '0x' + 'a1'.repeat(20);
 const NONCE = '0x' + '07'.repeat(32);
-const CHANNEL = '0x' + 'c1'.repeat(32);
 const TX = '0x' + 'ab'.repeat(32);
 /** When a question begins, epoch ms. */
 const START = 1_000_000_000;
 const MINUTE = 60_000;
 
 const exact = (validBefore = START / 1000 + 300): LateQuestion => ({
-  payment: { kind: 'exact', from: FROM, nonce: NONCE, validAfter: 0, validBefore, value: 5000n }, validBefore, value: 5000n,
+  payment: { kind: 'exact', from: FROM, nonce: NONCE, validAfter: 0, validBefore, value: 5000n },
 });
 
 /** Asks one question on a clock that jumps to the next wait whenever nothing else is left to do. `read` is told which read it is, from 1. */
@@ -24,7 +23,6 @@ async function ask(read: (n: number, wait: (ms: number) => Promise<void>) => Pro
   const wait = (ms: number) => new Promise<void>((done) => void waits.push({ at: t + ms, done }));
   const settle = lateSettle({
     arrived: (...a) => (reads.push(t - START), (asked = a), read(reads.length, wait)),
-    charged: async () => assert.fail('an exact payment has no channel'),
     now: () => t,
     wait,
   });
@@ -102,8 +100,15 @@ test('a read that throws after validBefore decides nothing', async () => {
 
 test('no read answers for 10 minutes: unknown', async () => {
   const r = await ask(async () => { throw new Error('rpc down'); }, exact());
-  assert.deepEqual(r.answer, { went: 'unknown' });
+  assert.equal(r.answer.went, 'unknown');
   assert.equal(r.took, 10 * MINUTE);
+});
+
+test("the last read's error is in the answer's `why` when it ends unknown", async () => {
+  const r = await ask(async (n) => { throw new Error(`read ${n} refused by https://rpc.example/secret-key`); }, exact());
+  assert.deepEqual(r.answer, { went: 'unknown', why: 'read 120 refused by <url>' });
+  const hung = await ask((n) => (n === 1 ? Promise.reject(new Error('rpc down')) : new Promise(() => {})), exact());
+  assert.deepEqual(hung.answer, { went: 'unknown', why: 'rpc down' }, 'also when a later read hangs');
 });
 
 test('a read that never comes back: unknown after 10 minutes', async () => {
@@ -117,18 +122,4 @@ test('a validBefore years away: unknown after 10 minutes', async () => {
   const r = await ask(none, exact(9_999_999_999));
   assert.deepEqual(r.answer, { went: 'unknown' });
   assert.equal(r.took, 10 * MINUTE);
-});
-
-test('a channel charged up to maxClaimable is paid; one below it, or with no record, is not_paid', async () => {
-  for (const [charged, went] of [[15_000n, 'paid'], [15_001n, 'paid'], [14_999n, 'not_paid'], [undefined, 'not_paid']] as const) {
-    const asked: string[] = [];
-    const settle = lateSettle({
-      arrived: async () => assert.fail('a channel is not looked for on Base'),
-      charged: async (id) => (asked.push(id), charged),
-      now: () => START,
-      wait: async () => assert.fail('asked once'),
-    });
-    assert.deepEqual(await settle({ payment: { kind: 'batch', from: FROM, channelId: CHANNEL, maxClaimable: '15000' }, validBefore: 0, value: 0n }), { went });
-    assert.deepEqual(asked, [CHANNEL]);
-  }
 });

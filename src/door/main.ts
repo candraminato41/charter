@@ -325,10 +325,6 @@ async function main(): Promise<void> {
     offerBatch,
     lateSettle: lateSettle({
       arrived: usdcArrival(createPublicClient({ chain: base, transport: http(baseRpcUrl(env)) }), x402.payTo),
-      charged: async (id) => {
-        const c = await schemes.batch.getStorage().get(id);
-        return c && BigInt(c.chargedCumulativeAmount);
-      },
       now: Date.now,
       // A question still open does not keep a stopping door alive.
       wait: (ms) => new Promise((r) => void setTimeout(r, ms).unref()),

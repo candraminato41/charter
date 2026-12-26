@@ -6,7 +6,7 @@ import { BatchSettlementEvmScheme } from '@x402/evm/batch-settlement/server';
 import { FileChannelStorage } from '@x402/evm/batch-settlement/server/file-storage';
 import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { x402ResourceServer } from '@x402/express';
-import { isAddressEqual, parseAbiItem, parseEventLogs, type Log } from 'viem';
+import { encodeEventTopics, numberToHex, parseAbi } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Micro } from '../types.js';
 
@@ -257,9 +257,13 @@ export function isPayerFault(reason: string | undefined): boolean {
 /** USDC on Base mainnet: the only asset the door is paid in. */
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as const;
 
-const AUTHORIZATION_USED = parseAbiItem('event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)');
-const AUTHORIZATION_CANCELED = parseAbiItem('event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)');
-const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
+/** The part of USDC's ABI that says where an EIP-3009 authorization went. */
+const USDC_ABI = parseAbi([
+  'function authorizationState(address authorizer, bytes32 nonce) view returns (bool)',
+  'event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)',
+  'event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)',
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+]);
 
 /**
  * How far back a payment is looked for: 300 blocks (10 minutes, at 2 s a block) before its question began, and the 300
@@ -267,17 +271,25 @@ const TRANSFER = parseAbiItem('event Transfer(address indexed from, address inde
  */
 const USDC_LOOKBACK_BLOCKS = 600n;
 
-/** The part of a viem public client that usdcArrival reads by. */
-export interface UsdcLogs {
-  getBlockNumber(): Promise<bigint>;
-  getLogs(f: {
+/** The part of a viem public client that usdcArrival reads by. viem has no action for a block's receipts, so that one is a raw request. */
+export interface UsdcChain {
+  getBlockNumber(o: { cacheTime: 0 }): Promise<bigint>;
+  readContract(r: {
     address: `0x${string}`;
-    event: typeof AUTHORIZATION_USED | typeof AUTHORIZATION_CANCELED;
-    args: { authorizer: `0x${string}`; nonce: `0x${string}` };
-    fromBlock: bigint;
-    toBlock: 'latest';
-  }): Promise<Array<Pick<Log<bigint, number, false>, 'transactionHash' | 'logIndex'>>>;
-  getTransactionReceipt(r: { hash: `0x${string}` }): Promise<{ logs: Log<bigint, number, false>[] }>;
+    abi: typeof USDC_ABI;
+    functionName: 'authorizationState';
+    args: [`0x${string}`, `0x${string}`];
+    blockNumber: bigint;
+  }): Promise<boolean>;
+  request(r: { method: 'eth_getBlockReceipts'; params: [`0x${string}`] }): Promise<unknown>;
+}
+
+/** A log as eth_getBlockReceipts gives it: every number in hex. */
+interface RawLog {
+  address: string;
+  topics: string[];
+  data: string;
+  logIndex: string;
 }
 
 /** Where the USDC of an authorization went: to payTo in `tx`, not there though its nonce is spent, or nowhere yet. */
@@ -286,31 +298,40 @@ export type Arrival = { state: 'arrived'; tx: string } | { state: 'gone' } | { s
 /**
  * Reads on Base whether an EIP-3009 authorization paid `payTo`. The USDC has to have reached that address: USDC logs
  * `AuthorizationUsed` and, directly after it, the `Transfer` it made, which must be from the payer to `payTo` of exactly
- * `value`. Each search names one payer and one nonce, so a public RPC answers it with one log at most. Rejects when a
- * read fails.
+ * `value`. The block is found by the nonce's state, halving over the last USDC_LOOKBACK_BLOCKS, and not by eth_getLogs, which
+ * Base's public endpoint refuses. Every read names its block, so a node that lacks it fails. Rejects when a read fails.
  */
-export function usdcArrival(chain: UsdcLogs, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival> {
+export function usdcArrival(chain: UsdcChain, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival> {
   return async (from, nonce, value) => {
-    const latest = await chain.getBlockNumber();
-    const search = {
-      address: BASE_USDC,
-      args: { authorizer: from as `0x${string}`, nonce: nonce as `0x${string}` },
-      fromBlock: latest > USDC_LOOKBACK_BLOCKS ? latest - USDC_LOOKBACK_BLOCKS : 0n,
-      toBlock: 'latest' as const,
-    };
-    const [used, canceled] = await Promise.all([
-      chain.getLogs({ ...search, event: AUTHORIZATION_USED }),
-      chain.getLogs({ ...search, event: AUTHORIZATION_CANCELED }),
-    ]);
-    const spent = used[0];
-    if (!spent) return { state: canceled.length > 0 ? 'gone' : 'none' };
-    const { logs } = await chain.getTransactionReceipt({ hash: spent.transactionHash });
-    // A node that does not have the log it just named has not caught up: a failed read.
-    if (!logs.some((l) => l.logIndex === spent.logIndex)) throw new Error('the receipt lacks the log');
-    const after = logs.filter((l) => l.logIndex === spent.logIndex + 1 && isAddressEqual(l.address, BASE_USDC));
-    const [t] = parseEventLogs({ abi: [TRANSFER], logs: after });
-    const here = t !== undefined && isAddressEqual(t.args.from, from as `0x${string}`) && isAddressEqual(t.args.to, payTo as `0x${string}`) && t.args.value === value;
-    return here ? { state: 'arrived', tx: spent.transactionHash } : { state: 'gone' };
+    const payer = from as `0x${string}`;
+    const id = nonce as `0x${string}`;
+    const spentAt = (blockNumber: bigint) => chain.readContract({ address: BASE_USDC, abi: USDC_ABI, functionName: 'authorizationState', args: [payer, id], blockNumber });
+    const latest = await chain.getBlockNumber({ cacheTime: 0 });
+    if (!(await spentAt(latest))) return { state: 'none' };
+    // The first block with the nonce spent is above `before` and not above `at`.
+    let before = latest > USDC_LOOKBACK_BLOCKS ? latest - USDC_LOOKBACK_BLOCKS : 0n;
+    let at = latest;
+    if (await spentAt(before)) return { state: 'gone' };
+    while (at - before > 1n) {
+      const middle = (before + at) / 2n;
+      if (await spentAt(middle)) at = middle;
+      else before = middle;
+    }
+    const receipts = await chain.request({ method: 'eth_getBlockReceipts', params: [numberToHex(at)] });
+    if (!Array.isArray(receipts)) throw new Error('no receipts for the block');
+    const isLog = (l: RawLog, topics: unknown[]): boolean =>
+      l.address.toLowerCase() === BASE_USDC.toLowerCase() && l.topics.length === topics.length && topics.every((t, i) => l.topics[i]!.toLowerCase() === t);
+    const used = encodeEventTopics({ abi: USDC_ABI, eventName: 'AuthorizationUsed', args: { authorizer: payer, nonce: id } });
+    const canceled = encodeEventTopics({ abi: USDC_ABI, eventName: 'AuthorizationCanceled', args: { authorizer: payer, nonce: id } });
+    const paid = encodeEventTopics({ abi: USDC_ABI, eventName: 'Transfer', args: { from: payer, to: payTo as `0x${string}` } });
+    for (const { transactionHash, logs } of receipts as Array<{ transactionHash: string; logs: RawLog[] }>) {
+      if (logs.some((l) => isLog(l, canceled))) return { state: 'gone' };
+      const spent = logs.find((l) => isLog(l, used));
+      if (!spent) continue;
+      const next = logs.find((l) => BigInt(l.logIndex) === BigInt(spent.logIndex) + 1n);
+      return next && isLog(next, paid) && BigInt(next.data) === value ? { state: 'arrived', tx: transactionHash } : { state: 'gone' };
+    }
+    throw new Error('the block lacks the log of a spent nonce');
   };
 }
 
