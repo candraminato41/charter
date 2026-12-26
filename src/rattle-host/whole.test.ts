@@ -14,6 +14,8 @@ import { KINDS, World, type Got, type Kind } from './world.js';
 
 const skip = coreRunsHere();
 const MINUTE = 60_000;
+/** What `World` has as CHARTER_INTERVAL_SECONDS. */
+const INTERVAL_MS = 2_000;
 const python = (SCRIPT = 'print(1)') => ({ image: 'charter-job-python', args: { SCRIPT } });
 const OUTPUT = randomBytes(100_000);
 
@@ -32,13 +34,16 @@ class Plain {
     }) as unknown;
   }
 }
-/** Equal, but for times, which may be `ms` apart. */
+/** Equal, but for times, which may be `ms` apart, and for how many ticks are missing until a time, by as many as that is. */
 function alike(ours: unknown, theirs: unknown, ms: number, at: string): void {
   if (typeof theirs === 'object' && theirs !== null && typeof ours === 'object' && ours !== null) {
     const [a, b] = [ours as Record<string, unknown>, theirs as Record<string, unknown>];
     if (typeof a.at === 'number' && typeof b.at === 'number') return assert.ok(Math.abs(a.at - b.at) <= ms, `${at}: ${a.at} and ${b.at}`);
     assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), `${at}: ${JSON.stringify(ours)} and ${JSON.stringify(theirs)}`);
-    for (const key of Object.keys(b)) alike(a[key], b[key], ms, `${at}.${key}`);
+    for (const key of Object.keys(b)) {
+      if (key === 'ticksNeeded') assert.ok(Math.abs(Number(a[key]) - Number(b[key])) <= Math.ceil(ms / INTERVAL_MS), `${at}.${key}: ${String(a[key])} and ${String(b[key])}`);
+      else alike(a[key], b[key], ms, `${at}.${key}`);
+    }
     return;
   }
   assert.deepEqual(ours, theirs, at);

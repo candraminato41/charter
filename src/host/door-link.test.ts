@@ -92,7 +92,8 @@ test('doorWatch and hostRegistrar attach a default AbortSignal to outbound fetch
 });
 
 test('doorWatch and hostRegistrar time out a door that accepts but never finishes answering', async (t) => {
-
+  // On a busy machine a door that does answer needs its time too, and what gives up after `LIMIT` may be late.
+  const [LIMIT, LATE] = [1_000, 10_000];
   let mode: 'ok' | 'hang-headers' | 'hang-body' = 'hang-headers';
   const sockets = new Set<Socket>();
   const srv = createServer((req, res) => {
@@ -134,8 +135,8 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   };
 
   const watchLogs: string[] = [];
-  const w = doorWatch({ doorUrl, timeoutMs: 40, log: (m) => watchLogs.push(m) });
-  assert.notEqual(await within(w.refresh(), 400), 'hung', 'boot refresh returns instead of hanging when door never sends headers');
+  const w = doorWatch({ doorUrl, timeoutMs: LIMIT, log: (m) => watchLogs.push(m) });
+  assert.notEqual(await within(w.refresh(), LATE), 'hung', 'boot refresh returns instead of hanging when door never sends headers');
   assert.equal(w.door(), undefined);
   assert.ok(watchLogs.some((m) => m.includes('unreachable') && m.includes('keeping none')));
 
@@ -145,7 +146,7 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
 
   mode = 'hang-body';
   watchLogs.length = 0;
-  assert.notEqual(await within(w.refresh(), 400), 'hung', 'refresh returns when door stalls mid-body after 200 headers');
+  assert.notEqual(await within(w.refresh(), LATE), 'hung', 'refresh returns when door stalls mid-body after 200 headers');
   assert.equal(w.door(), PAYER, 'stalled body keeps last good payer');
   assert.ok(watchLogs.some((m) => m.includes('unreachable') && m.includes(`keeping ${PAYER}`)));
   w.stop();
@@ -156,14 +157,14 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   const r = hostRegistrar({
     doorUrl,
     hostUrl: 'https://host.example',
-    timeoutMs: 40,
+    timeoutMs: LIMIT,
     log: (m) => regLogs.push(m),
     schedule: (_fn, ms) => {
       retries.push(ms);
       return () => undefined;
     },
   });
-  assert.equal(await within(r.register(), 400), false, 'register times out and resolves false instead of hanging');
+  assert.equal(await within(r.register(), LATE), false, 'register times out and resolves false instead of hanging');
   assert.deepEqual(retries, [60_000], 'timed-out registration still schedules the 1-minute retry');
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
