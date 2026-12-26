@@ -265,3 +265,15 @@ test('parseOffer keeps what a host does with Rattle, and only the words it knows
   for (const none of [undefined, null, {}, { cpu: 4 }, { cpu: '4', memoryMiB: 4096 }]) assert.equal(parseOffer({ ...o, job: none })?.job, undefined);
   for (const none of [undefined, 'prove', [], ['certify']]) assert.equal(parseOffer({ ...o, rattle: none })?.rattle, undefined);
 });
+
+test('a tick error named like an Object.prototype member halts with the unknown-error copy (#627)', () => {
+  // A host's tick refusal error text reaches this page through the door's 502 answer.
+  for (const code of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+    const out = tickOutcome(502, { error: code });
+    assert.equal(out.kind, 'halt', code);
+    if (out.kind === 'halt') {
+      assert.equal(out.message, `The door could not take this payment (502 ${code}).`, code);
+      assert.equal(out.retry, true, code);
+    }
+  }
+});
