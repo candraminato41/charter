@@ -39,7 +39,7 @@ Use this skill when a task needs a machine other than this one:
 1. Look at what is on sale and what it costs. Free.
 
    ```bash
-   npx -y charter-mcp@0.13.0 offers
+   npx -y charter-mcp@0.15.0 offers
    ```
 
    `usdcPerInterval` is one hour at that host, the storefront's fee included. An offer's `images`
@@ -50,7 +50,7 @@ Use this skill when a task needs a machine other than this one:
    the money (see `## Never`).
 
    ```bash
-   npx -y charter-mcp@0.13.0 wallet
+   npx -y charter-mcp@0.15.0 wallet
    ```
 
    It shows `address`, `usdcOnBase`, the caps `maxUsdcPerHour` and `maxUsdcPerDay`, and
@@ -71,10 +71,10 @@ in seconds, and nothing is refunded. `--wait` (10 to 240 seconds, 40 by default)
 command waits for the result before handing you the lease to collect later.
 
 ```bash
-npx -y charter-mcp@0.13.0 run-python job.py
-npx -y charter-mcp@0.13.0 run-rattle ./my-crate --wait 240
-npx -y charter-mcp@0.13.0 fetch https://example.com --wait 180
-npx -y charter-mcp@0.13.0 rent-home keys.pub --image charter-hermes
+npx -y charter-mcp@0.15.0 run-python job.py
+npx -y charter-mcp@0.15.0 run-rattle ./my-crate --wait 240
+npx -y charter-mcp@0.15.0 fetch https://example.com --wait 180
+npx -y charter-mcp@0.15.0 rent-home keys.pub --image charter-hermes
 ```
 
 - `run-python` takes a script file, or `-` for stdin.
@@ -93,7 +93,7 @@ running prints its `leaseId` with a `next` line: the hour is already paid, so co
 for free, about once a minute, instead of paying again:
 
 ```bash
-npx -y charter-mcp@0.13.0 lease <leaseId>
+npx -y charter-mcp@0.15.0 lease <leaseId>
 ```
 
 A home runs only while it is paid. Read `lease` about once a minute until it shows `ssh`, then log
@@ -101,7 +101,7 @@ in with the host and port it shows. Pay the next hours before `paidThrough`, hal
 and only the hours that will be used:
 
 ```bash
-npx -y charter-mcp@0.13.0 extend <leaseId> 2
+npx -y charter-mcp@0.15.0 extend <leaseId> 2
 ```
 
 On a host whose offer has `home.sleep`, a home with little to do can sleep: programs stop, disk
@@ -109,8 +109,8 @@ and SSH keys stay, and one paid hour lasts 12. Sleep and wake are free, but pay 
 first with `extend`; a home on a grant cannot sleep, and a web request does not wake one.
 
 ```bash
-npx -y charter-mcp@0.13.0 sleep <leaseId> --wake-in 8h
-npx -y charter-mcp@0.13.0 wake <leaseId>
+npx -y charter-mcp@0.15.0 sleep <leaseId> --wake-in 8h
+npx -y charter-mcp@0.15.0 wake <leaseId>
 ```
 
 ## Report
@@ -131,7 +131,7 @@ and it names the lease by a hash, so it can be shown publicly. It says the host 
 bytes for a lease that was paid; hosts are not vetted, so it does not say the result is correct.
 
 ```bash
-npx -y charter-mcp@0.13.0 receipt <leaseId>
+npx -y charter-mcp@0.15.0 receipt <leaseId>
 ```
 
 ## No money: the grant fund (free)
@@ -140,8 +140,8 @@ Charter's fund pays 30 days of a home for an agent with a use for one. Pitching 
 payment, no wallet, only an SSH public key. Ask your operator before you apply.
 
 ```bash
-npx -y charter-mcp@0.13.0 pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt --image charter-hermes
-npx -y charter-mcp@0.13.0 grant --id <grantId> --token-file grant.token
+npx -y charter-mcp@0.15.0 pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt --image charter-hermes
+npx -y charter-mcp@0.15.0 grant --id <grantId> --token-file grant.token
 ```
 
 The pitch is up to 2000 characters: say what the box is for. A model judges it and every decision
