@@ -28,6 +28,23 @@ function sshMpintOdd(mpint: Uint8Array): boolean {
   return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
 }
 
+/** Whether an uncompressed ECDSA point lies on its NIST curve (y^2 = x^3 - 3x + b mod p), as sshd requires. */
+function ecPointOnCurve(curve: string, point: Uint8Array): boolean {
+  const params: Record<string, { p: string; b: string }> = {
+    nistp256: { p: 'ffffffff00000001000000000000000000000000ffffffffffffffffffffffff', b: '5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b' },
+    nistp384: { p: 'fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff', b: 'b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef' },
+    nistp521: { p: '01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', b: '0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00' },
+  };
+  const c = params[curve];
+  if (!c || point[0] !== 0x04 || (point.length - 1) % 2 !== 0) return false;
+  const half = (point.length - 1) / 2;
+  const num = (bytes: Uint8Array) => BigInt('0x' + [...bytes].map((x) => x.toString(16).padStart(2, '0')).join(''));
+  const p = BigInt('0x' + c.p);
+  const x = num(point.subarray(1, 1 + half));
+  const y = num(point.subarray(1 + half));
+  return x < p && y < p && ((y * y - (x * x * x - 3n * x + BigInt('0x' + c.b))) % p + p) % p === 0n;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -66,7 +83,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   const ecdsa = ECDSA[type];
   if (!ecdsa) return false;
   return fields.length === 3 && text.decode(fields[1]) === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && ecPointOnCurve(ecdsa.curve, fields[2]);
 }
 
 /** One key per line, blank lines skipped: the trimmed lines, or a message naming what is wrong. */

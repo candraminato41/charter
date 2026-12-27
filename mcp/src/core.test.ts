@@ -613,6 +613,11 @@ test('isSshKeyLine refuses an RSA key sshd would refuse', () => {
     ['an even 1024-bit modulus', rsa(e, Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(125, 1), Buffer.from([0])]))],
   ] as const) assert.equal(isSshKeyLine(line), false, why);
 });
+test('isSshKeyLine refuses an ECDSA point off the curve, as sshd does', () => {
+  // A real p256 key with its last point byte flipped: right shape, off the curve.
+  assert.equal(isSshKeyLine('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNA='), false);
+  assert.equal(isSshKeyLine('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE='), true, 'the real key still passes');
+});
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
   const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
   // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).

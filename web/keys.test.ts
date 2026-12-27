@@ -31,6 +31,8 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // EC with its last point byte flipped: right shape, off the curve, sshd refuses it.
+  assert.equal(parseSshKeys('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMbZ5xVLmb2Ms642vHBVD0Vowo7o58tn22VwfSR/UAMuHsQlakALoGBfFg7f/ENjCm1+6ZtsfjYGAoWX5tT39rc='), 'Line 1 is not an SSH public key.', 'an ECDSA point off the curve');
   assert.equal(
     parseSshKeys('ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQED'),
     'Line 1 is not an SSH public key.',
