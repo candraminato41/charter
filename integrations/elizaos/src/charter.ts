@@ -174,8 +174,10 @@ export interface OffersView {
 }
 
 /**
- * The cheapest offer that can take a home, or null when none can. With
- * hourlyOnly, only one-hour intervals count: the paid actions buy one
+ * The cheapest offer that can take a home, or null when none can. Cheapest
+ * is per hour, not per interval: 0.006 USDC per half hour costs more than
+ * 0.010 per hour. The comparison cross-multiplies, so it stays exact.
+ * With hourlyOnly, only one-hour intervals count: the paid actions buy one
  * hour, and a shorter interval at the same per-interval price would cost
  * more per hour than the caps were checked against.
  */
@@ -186,11 +188,14 @@ export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer |
       typeof o.home === "object" &&
       (o.home.free ?? 0) > 0 &&
       (!hourlyOnly || o.intervalSeconds === 3600) &&
+      Number.isSafeInteger(o.intervalSeconds) &&
+      o.intervalSeconds > 0 &&
       usdcToMicro(o.usdcPerInterval) !== null,
   );
   if (homes.length === 0) return null;
   return homes.reduce((best, o) =>
-    (usdcToMicro(o.usdcPerInterval) as bigint) < (usdcToMicro(best.usdcPerInterval) as bigint)
+    (usdcToMicro(o.usdcPerInterval) as bigint) * BigInt(best.intervalSeconds) <
+    (usdcToMicro(best.usdcPerInterval) as bigint) * BigInt(o.intervalSeconds)
       ? o
       : best,
   );
