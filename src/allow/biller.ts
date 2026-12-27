@@ -697,9 +697,14 @@ class One {
     if (credit >= tick) return true;
     if (this.e.nextTryAt !== undefined && this.e.nextTryAt > this.t) return false;
     if (this.t >= st.periodEndsAt - PERIOD_EDGE_MS) return false; // wait for the next period to pull
-    const fields = pullFields(credit, tick, st.remainingMicro);
+    // A day of ticks is the aim, but the account may hold less than that and still cover the tick due:
+    // cap the pull at what it holds, so the home is paid instead of going short for an hour. The cap
+    // goes in as the remaining figure, so charter-core's rule answers the same amount.
+    const held = await this.d.chain.usdc(this.p.permission.account);
+    const remaining = held < st.remainingMicro ? held : st.remainingMicro;
+    const fields = pullFields(credit, tick, remaining);
     const ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
-    // The same number as pullNeed(credit, tick, st.remainingMicro): `no too_big` pulls nothing.
+    // The same number as pullNeed(credit, tick, remaining): `no too_big` pulls nothing.
     const need = 'pull' in ours ? ours.pull : 0n;
     if (this.d.core && 'pull' in ours) {
       const why = `charter-core gave no yes to a pull of ${need} micro-USDC for allowance ${short(this.id)}`;
@@ -709,7 +714,14 @@ class One {
       }
     }
     if (need === 0n) {
-      await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
+      // Nothing to pull: the period's cap leaves less than the tick, or the account holds less than it.
+      if (st.remainingMicro >= tick - credit) {
+        this.e.nextTryAt = this.t + SHORT_RETRY_MS;
+        this.save();
+        await this.post({ state: 'short' });
+      } else {
+        await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
+      }
       return false;
     }
     const c = await this.d.chain.canPull(this.p, need);

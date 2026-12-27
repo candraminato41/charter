@@ -384,6 +384,29 @@ test('pulls a day of ticks then pays the due tick', async () => {
   assert.equal(r.state.entries[id]?.tickInFlight, undefined);
 });
 
+test('pulls what the account holds when that covers the due tick but not a day of ticks', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  // A day of ticks is 168000; the account holds 20000, enough for the tick due and more.
+  r.chain.usdc = async () => 20_000n;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), ['pull:20000']);
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '13000');
+  assert.equal(r.door.stateOf(id), 'active');
+});
+
+test('an account holding less than the due tick goes short without pulling', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.chain.usdc = async () => 100n;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.pays.length, 0);
+  assert.equal(r.door.stateOf(id), 'short');
+  assert.equal(r.state.entries[id]?.nextTryAt, T0 + SHORT_RETRY_MS);
+});
+
 test('pays from credit without pulling', async () => {
   const r = rig();
   const { id } = r.door.home();
