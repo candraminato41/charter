@@ -14,6 +14,7 @@
  * by the wallet's balance, not by this book. Keep the wallet small.
  */
 
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
 import { rattleView } from './rattle-crate.js';
@@ -886,8 +887,10 @@ export const RECEIPT_PREFIX = 'Charter receipt v1\n';
 /**
  * A finished job's receipt (free): the door's signed statement of the SHA-256 and size of the lease's whole
  * output. Checked here before it is handed on: the signer must be the address the door names as `receiptSigner`,
- * the signature must be that signer's over `message`, and the receipt must be the one inside `message`. A
- * receipt that fails any of the three is refused, never returned.
+ * the signature must be that signer's over `message`, the receipt must be the one inside `message`, and it must
+ * be this lease's job receipt (`kind` and the `leaseRef` hash of the lease id, as the door writes them): a
+ * validly signed receipt for another lease, or a declared hash, proves nothing about this job's output. A
+ * receipt that fails any of the four is refused, never returned.
  */
 export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<unknown> {
   if (!LEASE_ID.test(leaseId)) throw new Error('a leaseId is 32 lowercase hex characters');
@@ -910,6 +913,8 @@ export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<un
     inside = undefined;
   }
   if (inside === undefined || !isDeepStrictEqual(inside, b.receipt)) throw new Error('the receipt the door answered does not match what was signed; it was not returned');
+  const leaseRef = createHash('sha256').update(`charter-lease:${leaseId}`).digest('hex');
+  if (b.receipt?.kind !== 'job' || b.receipt?.leaseRef !== leaseRef) throw new Error("the receipt the door answered is not this lease's job receipt; it was not returned");
   let good = false;
   try {
     good = await verifyMessage({ address: b.signer as `0x${string}`, message: b.message, signature: b.signature as `0x${string}` });
