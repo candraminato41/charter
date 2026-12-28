@@ -11,7 +11,7 @@ import { ResidentStore } from './store.js';
 
 const DAY1 = Date.UTC(2026, 11, 12, 10);
 const WALLET = '0xf13a3ad8876c742eeb6b02529355fd46e6adec8b';
-const home = (tickPrice: string, intervalSeconds = 3600): OfferLite => ({ offerId: 'o', tickPrice, intervalSeconds, images: [], home: { diskGiB: 10, slots: 6, free: 3, root: true } });
+const home = (tickPrice: string, intervalSeconds = 3600, free = 3): OfferLite => ({ offerId: 'o', tickPrice, intervalSeconds, images: [], home: { diskGiB: 10, slots: 6, free, root: true } });
 
 function setup(opts: { wallet?: string; offers?: OfferLite[] | Error; balance?: bigint | Error; tgDown?: boolean } = {}) {
   let now = DAY1;
@@ -141,4 +141,18 @@ test('balanceTick ignores a home offer with no positive interval', async () => {
   await balanceTick(t.deps);
   assert.equal(t.reads.length, 0);
   assert.equal(t.sent.length, 0);
+});
+
+test('balanceTick prices the cheapest home with a free slot, not a full one', async () => {
+  // The full home at 10000 cannot be rented; the cheapest rentable home is
+  // 20000, so 719999 micro is 35 hours, not 71.
+  const t = setup({ offers: [home('10000', 3600, 0), home('20000')], balance: 719_999n });
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.match(t.sent[0]!, /35 hours/);
+
+  const full = setup({ offers: [home('10000', 3600, 0)] });
+  await balanceTick(full.deps);
+  assert.equal(full.reads.length, 0, 'no rentable home: no balance read');
+  assert.equal(full.sent.length, 0);
 });
