@@ -61,6 +61,9 @@ export async function fetchBounties(doorUrl: string, fetchFn: typeof fetch = fet
 /** Open, and with enough time left for an agent that starts now. */
 export function canStart(b: LiveBounty, all: LiveBounties, now: number): boolean {
   if (b.status !== 'open') return false;
+  // The door still says "open" while the previous period can be claimed, even when
+  // every place in the current period is taken; slotsLeft counts the current one.
+  if (b.slotsLeft <= 0) return false;
   if (b.weekly) return b.weekly.lastEndsAt === undefined || now + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt;
   return now + (b.id === 'watch-door' ? WATCH_MS : 0) < all.closesAt;
 }
@@ -76,12 +79,12 @@ function factText(b: LiveBounty, all: LiveBounties, now: number): string {
     const terms = b.weekly ? `The agent must have its own Charter home, ${weekRule(b.weekly)}.` : `It has ${places(b.slotsLeft)}, and claims close on ${day(all.closesAt)}.`;
     return `${name} is open now. ${b.summary} ${terms} What is checked: ${b.checks}`;
   }
-  if (b.status === 'open') return `${name} is still listed, but there is not enough time left to start it now.`;
   if (b.status === 'taken') return `${name} is taken and paid. It takes no more claims.`;
-  if (b.status === 'full') {
+  if (b.status === 'full' || (b.status === 'open' && b.slotsLeft <= 0)) {
     const next = b.weekly?.nextOpensAt;
-    return `${name} has no place left this week.${next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : ''}`;
+    return `${name} has no place left${b.weekly ? ' this week' : ''}.${next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : ''}`;
   }
+  if (b.status === 'open') return `${name} is still listed, but there is not enough time left to start it now.`;
   return b.status === 'not_open' ? `${name} is not open yet.` : `${name} is closed.`;
 }
 

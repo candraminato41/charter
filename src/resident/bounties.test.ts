@@ -54,3 +54,13 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => live({ id: 'a' }), /does not read/);
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
 });
+
+test('open with no place left in the current period cannot be started now', () => {
+  // The door says "open" while the previous period can still be claimed, even
+  // when every place in the current period is taken (slotsLeft is the current
+  // period's). A starter now cannot take a current place.
+  const l = live(weekly({ slotsLeft: 0 }));
+  assert.equal(canStart(l.list[0]!, l, NOW), false);
+  assert.equal(bountyPost(OLD, ['weekly-fault'], l, 's', NOW), null);
+  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /no place left this week.*4 January/);
+});
