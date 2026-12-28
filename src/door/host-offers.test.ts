@@ -62,6 +62,16 @@ test('checkHostOffer refuses an offer whose firstTickGraceSeconds exceeds 90 s',
   }
 });
 
+test('checkHostOffer refuses an offer whose sleep rate is not the rate the door counts', async () => {
+  const home = { diskGiB: 10, retentionDays: 7, slots: 2 };
+  for (const hoursPerPaidHour of [1, 6, 24]) {
+    const o = offerOf(URL_A, { home: { ...home, sleep: { hoursPerPaidHour, places: 1 } } });
+    assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(o))), { refused: 'sleep_rate' }, `hoursPerPaidHour ${hoursPerPaidHour}`);
+  }
+  const ok = offerOf(URL_A, { home: { ...home, sleep: { hoursPerPaidHour: 12, places: 1 } } });
+  assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(ok))), ok);
+});
+
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {
   const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
   const clock = { t: 1_000_000 };

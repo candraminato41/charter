@@ -1,6 +1,7 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
 import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import type { Offer } from '../types.js';
 import { hostIdOf, normalizeHostUrl, type HostRegistry } from './hosts.js';
 
@@ -14,13 +15,14 @@ export const LISTED_INTERVAL_SECONDS = 3600;
 export const LISTED_MAX_FIRST_TICK_GRACE_SECONDS = FIRST_TICK_GRACE_MS / 1000;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'sleep_rate';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
  * non-200 answer, a payTo that is not an address, one that does not parse, one that names another host (its
  * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), or one whose tick
- * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour).
+ * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour),
+ * or one whose sleep rate is not the rate the door counts a sleeping home's paid time at.
  * Throws when the fetch does.
  */
 export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
@@ -46,6 +48,10 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
   if (o.firstTickGraceSeconds > LISTED_MAX_FIRST_TICK_GRACE_SECONDS) return { refused: 'first_tick_grace' };
+  // The door counts a sleeping home's paid time at SLEEP_HOURS_PER_PAID_HOUR and refuses to sleep one
+  // whose offer names another rate (rateKnown in server.ts), so listing that rate sells sleep the
+  // renter cannot use: they pay for the home first and only then hear sleep_not_supported.
+  if (o.home?.sleep && o.home.sleep.hoursPerPaidHour !== SLEEP_HOURS_PER_PAID_HOUR) return { refused: 'sleep_rate' };
   return o;
 }
 
