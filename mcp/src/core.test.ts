@@ -332,9 +332,9 @@ test('a lease view gives no ssh command for an address that is not a valid login
   for (const ssh of bad) {
     const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh } } } } });
     const { view } = await lease(d, ID);
-    assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
-    assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
-    assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    // No way in is repeated at all, in the structured fields either: an agent that builds its
+    // own login from ssh.host and ssh.port must not get the address sshHow refused.
+    assert.equal(view.ssh, undefined, `no way in repeated: ${JSON.stringify(ssh)}`);
   }
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
@@ -356,7 +356,7 @@ test('a home\'s lease view keeps the https address and the onion way in the host
   assert.match(view.onion!.how, new RegExp(`Anyone client.*tenant@${onion}`));
   assert.equal(view.ssh?.how, 'Plain SSH: ssh -p 22003 tenant@37.27.86.235');
 
-  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
+  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'https://127.0.0.1', 'https://192.168.1.1', 'https://router.local', 'https://box.localhost', 'javascript:alert(1)', 42]) {
     const bad = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ...access, http: { url, port: 8080 } } } } } });
     const { view: v } = await lease(bad, ID);
     assert.equal(v.http, undefined, `no https address repeated: ${String(url)}`);
