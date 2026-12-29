@@ -422,6 +422,23 @@ test('status --json reports the onion login and https address the text path prin
     'an onion slot without an onion name and an http address that is not https://<name> are still dropped');
 });
 
+
+test('status --json keeps the onion login and https address when there is no ssh login to print', async () => {
+  const clock = { t: 1_000_000 };
+  const onion = { host: `${'x'.repeat(56)}.anyone`, port: 22, user: 'tenant' };
+  const http = { url: 'https://habc123.homes.example.com', port: 8080 };
+  const json = async (access: unknown) => {
+    const r = await cli(['status', LEASE, '--json'], {}, fakeDoor({ paidIntervals: 2, clock, access }), clock);
+    assert.equal(r.code, 0, r.err);
+    return JSON.parse(r.out).access;
+  };
+  // The door's lease read (cleanAccess) drops a refused ssh way in and keeps the rest, so a lease
+  // can arrive with onion/http and no ssh; the text path prints those, so --json must report them.
+  assert.deepEqual(await json({ onion, http }), { onion, http });
+  assert.deepEqual(await json({ ssh: { host: '192.168.1.9', port: 22, user: 'tenant' }, onion }), { onion },
+    'a refused ssh login is dropped on its own, not with the ways in beside it');
+});
+
 const REF = `0x${'1a'.repeat(20)}`;
 /** The door's answer for REF: 3 hours, 2100 earned, 1000 paid, payouts held, two payouts. */
 const REF_ANSWER = {
